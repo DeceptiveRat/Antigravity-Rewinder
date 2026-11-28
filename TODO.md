@@ -23,6 +23,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] Files were found with glob, which read `[`, `]`, `*` and `?` in the session folder's own path as a pattern, so in
+  a folder such as `sessions [old]` no conversation was found, and the chunks, messages, task logs and subagent
+  records that glob lists were silently left out of a change. The folder's path is now escaped everywhere.
 - [x] Rewinds and the tool and subagent changes deleted from `gen_metadata` and `executor_metadata` unconditionally,
   so on a database without one of them they stopped with "no such table", while the task change went through. All of
   them now leave out a table the database does not have.

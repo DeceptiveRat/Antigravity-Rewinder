@@ -65,6 +65,11 @@ DEFAULT_OUTPUT_DIR = os.path.join(REPO_ROOT, "output")
 CLI_PATH = os.path.join(SRC_DIR, "cli.py")
 
 
+def files_in(folder: str, pattern: str) -> list[str]:
+    """The files in a folder matching a pattern. The folder's own name is escaped, or [, ], * and ? in it would act as a pattern."""
+    return glob.glob(os.path.join(glob.escape(folder), pattern))
+
+
 @contextlib.contextmanager
 def open_database(path: str):
     """Commits on success and always closes. A plain "with sqlite3.connect" commits but leaves the handle open."""
@@ -218,7 +223,7 @@ def get_conversation_id(base_dir: str, conv_arg: str = None) -> str:
         raise FileNotFoundError(f"Conversations directory not found: {conv_dir}")
 
     db_files = [
-        f for f in glob.glob(os.path.join(conv_dir, "*.db"))
+        f for f in files_in(conv_dir, "*.db")
         if not f.endswith(("-wal", "-shm"))
     ]
     if not db_files:
@@ -806,7 +811,7 @@ def show_step(base_dir: str, conv_id: str, target_step: int):
             artifacts.append(f"Step Directory: .system_generated/steps/{target_step}/ [{flist}]")
 
     if os.path.isdir(messages_dir):
-        for mf in glob.glob(os.path.join(messages_dir, "*.json")):
+        for mf in files_in(messages_dir, "*.json"):
             if os.path.basename(mf) == "read.json":
                 continue
             try:
@@ -986,7 +991,7 @@ def rewrite_chunks(chunks_dir: str, edit_lines, dry_run: bool = False) -> tuple[
     """
     if not os.path.isdir(chunks_dir):
         return 0, 0
-    files = sorted(glob.glob(os.path.join(chunks_dir, "*.jsonl")))
+    files = sorted(files_in(chunks_dir, "*.jsonl"))
     if not files:
         return 0, 0
     data = bytearray()
@@ -1122,7 +1127,7 @@ def prune_orphan_read_json(messages_dir: str) -> int:
         orig_len = len(read_data)
         existing_ids = {
             os.path.splitext(os.path.basename(p))[0]
-            for p in glob.glob(os.path.join(messages_dir, "*.json"))
+            for p in files_in(messages_dir, "*.json")
             if os.path.basename(p) != "read.json"
         }
         cleaned_data = {k: v for k, v in read_data.items() if k in existing_ids}
@@ -1161,7 +1166,7 @@ def purge_messages_after_cut(messages_dir: str, cutoff_ms: int | None, keep_file
     if not os.path.isdir(messages_dir) or cutoff_ms is None:
         return 0
     removed = 0
-    for m_path in glob.glob(os.path.join(messages_dir, "*.json")):
+    for m_path in files_in(messages_dir, "*.json"):
         if os.path.basename(m_path) == "read.json":
             continue
         if keep_file and os.path.abspath(m_path) == os.path.abspath(keep_file):
@@ -1183,7 +1188,7 @@ def remove_future_subagents(base_dir: str, conv_id: str, last_kept_step: int, dr
     """
     subagents_dir = os.path.join(base_dir, "brain", conv_id, ".system_generated", "subagents")
     removed = 0
-    for path in glob.glob(os.path.join(subagents_dir, "*.json")):
+    for path in files_in(subagents_dir, "*.json"):
         try:
             with open(path, "r", encoding="utf-8") as f:
                 spawn_step = json.load(f).get("spawnStepIndex")
@@ -1800,7 +1805,7 @@ def prune_tasks_dir(tasks_dir: str, cutoff_step: int, dry_run: bool = False) -> 
     if not os.path.isdir(tasks_dir):
         return 0
     deleted = 0
-    for tf in glob.glob(os.path.join(tasks_dir, "task-*.log")):
+    for tf in files_in(tasks_dir, "task-*.log"):
         base = os.path.basename(tf)
         m = re.search(r"task-(\d+)\.log$", base)
         if m:
@@ -3360,7 +3365,7 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
             except OSError:
                 pass
         if os.path.isdir(messages_dir):
-            for mf in glob.glob(os.path.join(messages_dir, "*.json")):
+            for mf in files_in(messages_dir, "*.json"):
                 if os.path.basename(mf) == "read.json":
                     continue
                 try:
@@ -3715,7 +3720,7 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
 
     child_messages_dir = os.path.join(child_brain_dir, ".system_generated", "messages")
     if os.path.isdir(child_messages_dir) and cutoff_ms is not None:
-        for m_path in glob.glob(os.path.join(child_messages_dir, "*.json")):
+        for m_path in files_in(child_messages_dir, "*.json"):
             if os.path.basename(m_path) == "read.json":
                 continue
             try:
@@ -3737,7 +3742,7 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
 
     child_scratch_dir = os.path.join(child_brain_dir, "scratch")
     if os.path.isdir(child_scratch_dir) and cutoff_ms is not None and not dry_run:
-        for sf in glob.glob(os.path.join(child_scratch_dir, "*")):
+        for sf in files_in(child_scratch_dir, "*"):
             try:
                 if os.path.getmtime(sf) * 1000 >= (cutoff_ms - 1000):
                     os.remove(sf)
@@ -3873,7 +3878,7 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
                     pass
 
         if not matched_msg_file:
-            for mf in sorted(glob.glob(os.path.join(src_messages_dir, "*.json"))):
+            for mf in sorted(files_in(src_messages_dir, "*.json")):
                 if os.path.basename(mf) == "read.json":
                     continue
                 try:
@@ -4236,7 +4241,7 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
     # 8. Remove post-rewind system messages
     messages_removed = 0
     if os.path.isdir(messages_dir) and cutoff_ms is not None:
-        for m_path in glob.glob(os.path.join(messages_dir, "*.json")):
+        for m_path in files_in(messages_dir, "*.json"):
             bname = os.path.basename(m_path)
             if bname in ("read.json", f"{sys_msg_uuid}.json" if subagent_exit == "crash" else ""):
                 continue
@@ -4809,7 +4814,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
                         pass
 
             if not matched_msg_file:
-                for mf in sorted(glob.glob(os.path.join(src_messages_dir, "*.json"))):
+                for mf in sorted(files_in(src_messages_dir, "*.json")):
                     if os.path.basename(mf) == "read.json":
                         continue
                     try:
