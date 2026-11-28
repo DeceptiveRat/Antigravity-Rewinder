@@ -2271,46 +2271,41 @@ def extract_inquiry_questions(base_dir: str, conv_id: str, target_step: int, pay
             except Exception:
                 pass
 
-    if payload is None:
-        conv_db = os.path.join(base_dir, "conversations", f"{conv_id}.db")
-        if os.path.exists(conv_db):
-            try:
-                with open_database(conv_db) as conn:
-                    cur = conn.cursor()
-                    row = cur.execute("SELECT step_payload FROM steps WHERE idx = ?", (target_step,)).fetchone()
-                    if row and row[0]:
-                        payload = row[0]
-            except Exception:
-                pass
+    # The result passed in repeats the call's arguments in real sessions, but the call itself holds them in any case
+    payloads = [payload] if payload else []
+    conv_db = os.path.join(base_dir, "conversations", f"{conv_id}.db")
+    if os.path.exists(conv_db):
+        try:
+            with open_database(conv_db) as conn:
+                row = conn.execute("SELECT step_payload FROM steps WHERE idx = ?", (target_step,)).fetchone()
+            if row and row[0] and row[0] not in payloads:
+                payloads.append(row[0])
+        except sqlite3.Error:
+            pass
+    for data in payloads:
+        questions = questions_in_payload(data)
+        if questions is not None:
+            return questions
+    return None
 
-    if payload:
-        start = payload.find(b'{"questions"')
-        if start != -1:
-            depth = 0
-            for end in range(start, len(payload)):
-                if payload[end:end+1] == b'{':
-                    depth += 1
-                elif payload[end:end+1] == b'}':
-                    depth -= 1
-                    if depth == 0:
-                        m_bytes = payload[start:end+1]
-                        try:
-                            data = json.loads(m_bytes.decode("utf-8", errors="ignore"))
-                            if isinstance(data.get("questions"), list):
-                                return data["questions"]
-                        except Exception:
-                            pass
-                        break
-        else:
-            m = re.search(rb'\{[^{}]*?"questions"\s*:\s*\[.*?\][^{}]*?\}', payload, re.DOTALL)
-            if m:
-                try:
-                    data = json.loads(m.group(0).decode("utf-8", errors="ignore"))
-                    if isinstance(data.get("questions"), list):
-                        return data["questions"]
-                except Exception:
-                    pass
 
+def questions_in_payload(payload: bytes) -> list | None:
+    """
+    The questions list from JSON stored in a step. The JSON decoder finds where it ends, as counting braces would
+    also count those inside the questions' text.
+    """
+    text = payload.decode("utf-8", errors="ignore")
+    if '"questions"' not in text:
+        return None
+    decoder = json.JSONDecoder()
+    # From the first brace on, so the object holding the questions is found whichever of its keys comes first
+    for match in re.finditer(r"\{", text):
+        try:
+            data, _ = decoder.raw_decode(text, match.start())
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("questions"), list):
+            return data["questions"]
     return None
 
 

@@ -19,6 +19,10 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] When the transcript lacked an `ask_question` call's arguments, the questions were looked for only in the result
+  step, which holds them only when it repeats the call's arguments, and the end of their JSON was found by counting
+  braces, strings included. A question or label with a brace, or a result without the arguments, made `--choice` stop
+  with "Could not extract 'questions'". Both steps are searched now, and the JSON decoder finds where it ends.
 - [x] A fork copied each subagent's folder keeping links as links, unlike the parent's, so a link pointing into the
   original subagent by its full path let the fork's copy write into the original. Subagents are now copied the way
   the parent is, with links replaced by copies of what they point to.
