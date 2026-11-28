@@ -5,9 +5,6 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Open
 
-- [ ] `--cleanup` renumbers each later step's path to its own folder, but not a later step's path to another renumbered
-  folder (for example a `view_file` of a page that `read_url_content` saved after the resume), and not the paths in
-  transcript lines. Fix: rewrite every reference to a renumbered folder.
 - [ ] A value that starts with `-` and has no space, such as `--replace-old --verbose`, is taken for an option, and the
   command stops with "expected one argument". Only `--replace-old=--verbose` works, which nothing tells the user.
   Fix: explain the `=` form in that error and in the README.
@@ -29,6 +26,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] `--cleanup` renumbered each later step's path to its own folder, but not a step's path to another renumbered
+  folder (for example a `view_file` of a page that `read_url_content` saved after the resume), and not the paths in
+  transcripts, so those named a folder that now holds another step's output. Every reference now follows its folder.
 - [x] In the parent's report step, the new report was written as plain text into every copy of the old one, including a
   copy stored as JSON, so a new report with quotes or line breaks (the crash and complete notices add line breaks)
   left that JSON broken. JSON copies now get the new text escaped the way the copy spells it, which also covers copies

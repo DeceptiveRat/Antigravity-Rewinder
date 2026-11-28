@@ -5064,8 +5064,51 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
         return task_id
 
 
-def remove_step_and_shift_lines(lines, remove_step: int) -> tuple[list[str], int]:
-    """Removes the line for remove_step and shifts step_index by -1 for steps > remove_step."""
+def folder_prefix(conv_id: str) -> str:
+    """How a path names one of the conversation's step folders, up to the step's number."""
+    return f"{conv_id}/.system_generated/steps/"
+
+
+def renumber_folder_text(text: str, conv_id: str, removed_step: int) -> str:
+    """Points every reference in a text to a later step's folder at the folder's number once the folders moved down."""
+    pattern = re.escape(folder_prefix(conv_id)) + r"(\d+)/"
+
+    def move(match):
+        number = int(match.group(1))
+        return f"{folder_prefix(conv_id)}{number - 1 if number > removed_step else number}/"
+
+    return re.sub(pattern, move, text)
+
+
+def renumber_folder_references(data: bytes, conv_id: str, removed_step: int) -> bytes:
+    """
+    The same for a stored step, recalculating the lengths around each path, as a number can lose a digit. Numbers
+    are moved from the lowest up, so a reference that was moved is never moved again.
+    """
+    prefix = folder_prefix(conv_id).encode("utf-8")
+    numbers = sorted({int(number) for number in re.findall(re.escape(prefix) + rb"(\d+)/", data)})
+    for number in numbers:
+        if number > removed_step:
+            data, _ = replace_in_bytes(data, prefix + f"{number}/".encode("utf-8"), prefix + f"{number - 1}/".encode("utf-8"))
+    return data
+
+
+def renumber_record(value, conv_id: str, removed_step: int):
+    """renumber_folder_text for every text of a transcript record."""
+    if isinstance(value, str):
+        return renumber_folder_text(value, conv_id, removed_step)
+    if isinstance(value, list):
+        return [renumber_record(item, conv_id, removed_step) for item in value]
+    if isinstance(value, dict):
+        return {key: renumber_record(item, conv_id, removed_step) for key, item in value.items()}
+    return value
+
+
+def remove_step_and_shift_lines(lines, remove_step: int, conv_id: str | None = None) -> tuple[list[str], int]:
+    """
+    Removes the line for remove_step and shifts step_index by -1 for steps > remove_step. With conv_id, paths to
+    the conversation's step folders follow the folders, which move the same way.
+    """
     kept = []
     removed = 0
     for line in lines:
@@ -5077,21 +5120,23 @@ def remove_step_and_shift_lines(lines, remove_step: int) -> tuple[list[str], int
             if idx is not None and idx == remove_step:
                 removed += 1
                 continue
+            changed = renumber_record(data, conv_id, remove_step) if conv_id else data
             if idx is not None and idx > remove_step:
-                data["step_index"] = idx - 1
-                line = json.dumps(data, ensure_ascii=False) + "\n"
+                changed["step_index"] = idx - 1
+            if changed != data or (idx is not None and idx > remove_step):
+                line = json.dumps(changed, ensure_ascii=False) + "\n"
             kept.append(line if line.endswith("\n") else line + "\n")
         except Exception:
             kept.append(line if line.endswith("\n") else line + "\n")
     return kept, removed
 
 
-def remove_step_and_shift_jsonl(path: str, remove_step: int, dry_run: bool = False) -> int:
+def remove_step_and_shift_jsonl(path: str, remove_step: int, dry_run: bool = False, conv_id: str | None = None) -> int:
     """Applies remove_step_and_shift_lines to a transcript file. Returns number of removed lines."""
     if not os.path.exists(path):
         return 0
     with open(path, "r", encoding="utf-8") as f:
-        kept, removed = remove_step_and_shift_lines(f, remove_step)
+        kept, removed = remove_step_and_shift_lines(f, remove_step, conv_id)
     # Written even if the line was not there: a transcript can leave a step out, and later steps still move
     if not dry_run:
         with open(path, "w", encoding="utf-8") as f:
@@ -5099,9 +5144,10 @@ def remove_step_and_shift_jsonl(path: str, remove_step: int, dry_run: bool = Fal
     return removed
 
 
-def remove_step_and_shift_chunks(chunks_dir: str, remove_step: int, dry_run: bool = False) -> tuple[int, int]:
+def remove_step_and_shift_chunks(chunks_dir: str, remove_step: int, dry_run: bool = False,
+                                 conv_id: str | None = None) -> tuple[int, int]:
     """Applies step removal and index shift across chunk files."""
-    return rewrite_chunks(chunks_dir, lambda lines: remove_step_and_shift_lines(lines, remove_step), dry_run)
+    return rewrite_chunks(chunks_dir, lambda lines: remove_step_and_shift_lines(lines, remove_step, conv_id), dry_run)
 
 
 def remove_step_dir_and_shift(steps_dir: str, remove_step: int) -> None:
@@ -5141,19 +5187,22 @@ def set_stored_step_index(data: bytes, old_index: int, new_index: int, index_fie
 
 
 def shift_stored_step_numbers(cur: sqlite3.Cursor, conv_id: str, removed_step: int) -> None:
-    """Updates what later steps store about their own position, after the rows moved down by one."""
+    """
+    Updates what later steps store about their own position, after the rows moved down by one. Any step can name
+    another step's folder, such as a view of a saved page, so every step's paths to moved folders are updated too.
+    """
     columns = {row[1] for row in cur.execute("PRAGMA table_info(steps)").fetchall()}
     has_metadata = "metadata" in columns
     selected = "idx, step_payload, metadata" if has_metadata else "idx, step_payload, NULL"
-    for new_index, payload, metadata in cur.execute(f"SELECT {selected} FROM steps WHERE idx >= ?", (removed_step,)).fetchall():
-        old_index = new_index + 1
+    for new_index, payload, metadata in cur.execute(f"SELECT {selected} FROM steps").fetchall():
+        moved = new_index >= removed_step
         if payload:
-            payload = set_stored_step_index(payload, old_index, new_index, PAYLOAD_INDEX_FIELDS)
-            old_path = f"{conv_id}/.system_generated/steps/{old_index}/".encode("utf-8")
-            payload, _ = replace_in_bytes(payload, old_path, f"{conv_id}/.system_generated/steps/{new_index}/".encode("utf-8"))
-            cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (payload, new_index))
-        if metadata:
-            metadata = set_stored_step_index(metadata, old_index, new_index, METADATA_INDEX_FIELDS)
+            new_payload = set_stored_step_index(payload, new_index + 1, new_index, PAYLOAD_INDEX_FIELDS) if moved else payload
+            new_payload = renumber_folder_references(new_payload, conv_id, removed_step)
+            if new_payload != payload:
+                cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, new_index))
+        if metadata and moved:
+            metadata = set_stored_step_index(metadata, new_index + 1, new_index, METADATA_INDEX_FIELDS)
             cur.execute("UPDATE steps SET metadata = ? WHERE idx = ?", (metadata, new_index))
 
 
@@ -5367,12 +5416,12 @@ def execute_kickstart_cleanup(
             cur.execute("UPDATE battle_mode_infos SET idx = idx - 1 WHERE idx > ?", (k_step,))
 
         # 2. Update transcripts
-        remove_step_and_shift_jsonl(target_tf_path, k_step, dry_run=False)
-        remove_step_and_shift_jsonl(target_tc_path, k_step, dry_run=False)
+        remove_step_and_shift_jsonl(target_tf_path, k_step, dry_run=False, conv_id=conv_id)
+        remove_step_and_shift_jsonl(target_tc_path, k_step, dry_run=False, conv_id=conv_id)
 
         # 3. Update chunk logs
-        remove_step_and_shift_chunks(target_chunks_full, k_step, dry_run=False)
-        remove_step_and_shift_chunks(target_chunks_comp, k_step, dry_run=False)
+        remove_step_and_shift_chunks(target_chunks_full, k_step, dry_run=False, conv_id=conv_id)
+        remove_step_and_shift_chunks(target_chunks_comp, k_step, dry_run=False, conv_id=conv_id)
 
         # 4. Update step folders
         remove_step_dir_and_shift(os.path.join(base_dir, "brain", conv_id, ".system_generated", "steps"), k_step)
