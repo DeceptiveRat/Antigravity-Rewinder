@@ -19,6 +19,10 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] A report was replaced wherever its text appeared, so a short report such as `1` also rewrote the timestamp in
+  the message line, the IDs in its JSON copy, and the same text in the transcripts and in the subagent's record. A
+  report now changes only where it stands as the report: a field or JSON string whose whole value is the report, or
+  the text after `content=` in the message line.
 - [x] A value that starts with `-` and has no space, such as `--replace-old --verbose`, was taken for an option, and the
   command stopped with "expected one argument" without saying that `--replace-old=--verbose` works. The error and the
   README now say so. Two property tests had the same problem with values they generated, and use the `=` form now.

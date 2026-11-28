@@ -141,3 +141,43 @@ def test_any_report_survives_a_crash_notice_in_every_copy(base_dir, tmp_path, mo
     assert json.loads(stored_arguments(session)) == {"Message": crash_report(report), "Recipient": CONV,
                                                      **({"Note": EVIDENCE[style]} if EVIDENCE[style] else {})}
     assert field(stored_payload(session, REPORT_STEP), 114, 4, 4).decode("utf-8") == crash_report(report)
+
+
+# A report that is the whole value of another field, such as the tool's name, cannot be told apart from a copy of the
+# report, so these are reports that only appear inside other text
+SHORT_REPORTS = ["1", "0", "Z", ":", "-", "a", "MESSAGE_PRIORITY_HIGH", CHILD[:8], "content=", "Recipient"]
+
+
+@pytest.mark.parametrize("style", ["kept", "ascii", "go"])
+@pytest.mark.parametrize("report", SHORT_REPORTS)
+def test_a_short_report_changes_only_where_it_is_the_report(base_dir, monkeypatch, report, style):
+    """A report such as "1" also appears in the timestamp and IDs around it, which were rewritten along with it."""
+    set_step_payload(base_dir, CONV, REPORT_STEP, report_payload(report, style))
+
+    run_cli(monkeypatch, base_dir, str(REPORT_STEP), "--subagent-exit", "crash")
+
+    assert stored_payload(base_dir, REPORT_STEP) == report_payload(crash_report(report), style)
+
+
+def report_line(report: str) -> str:
+    return (f"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-10-19T05:10:00Z sender={CHILD} "
+            f"priority=MESSAGE_PRIORITY_HIGH content={report}\n</SYSTEM_MESSAGE>")
+
+
+@pytest.mark.parametrize("report", SHORT_REPORTS)
+def test_a_short_report_changes_only_where_it_is_the_report_in_the_transcripts(base_dir, monkeypatch, report):
+    from test_review_bugs import transcript_files
+
+    set_step_payload(base_dir, CONV, REPORT_STEP, report_payload(report))
+    for path in transcript_files(base_dir):
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        for record in records:
+            if record["step_index"] == REPORT_STEP:
+                record["content"] = report_line(report)
+        path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+
+    run_cli(monkeypatch, base_dir, str(REPORT_STEP), "--subagent-exit", "crash")
+
+    for path in transcript_files(base_dir):
+        records = {json.loads(line)["step_index"]: json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()}
+        assert records[REPORT_STEP]["content"] == report_line(crash_report(report))

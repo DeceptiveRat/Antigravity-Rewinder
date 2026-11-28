@@ -3490,13 +3490,52 @@ def extract_subagent_child_step(payload: bytes) -> int | None:
     return None
 
 
-def replace_report_in_message(data: bytes, old: str, new: str, path: tuple[int, ...] = ()) -> tuple[bytes, int]:
+# A string in a JSON text, and the colon that follows it when it is a key. Every string must match, keys too, so
+# the search moves from one string to the next and never starts inside one.
+JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"(\s*:)?')
+# Where a message line keeps its text: after "content=", up to the end or, in a transcript, the closing tag
+MESSAGE_CONTENT = r"content=({})(\n</SYSTEM_MESSAGE>)?\s*\Z"
+
+
+def replace_report_text(text: str, old: str, new: str) -> tuple[str, int]:
     """
-    Replaces a whole report wherever a stored step holds it as text, recalculating the lengths around it. A value is
-    taken for a message if it parses and writes back to the same bytes. A message that holds the report only across
-    the boundary of two fields is left as it is, as no text there holds it.
+    Replaces a report in a text only where it stands as the report: the whole text, a JSON string whose whole value
+    is the report, or what follows "content=" at the end of a message line. A short report such as "1" also appears
+    in the timestamps and IDs around it, which must stay as they are. A JSON copy gets the new report escaped the
+    way the document is written, or quotes and line breaks would break it. A field whose whole value merely equals
+    the report, such as a tool name equal to it, cannot be told apart from a copy of the report.
     """
-    if not any(form.encode("utf-8") in data for form in [old, *json_spellings(old)]):
+    if text == old:
+        return new, 1
+    try:
+        document = json.loads(text)
+    except ValueError:
+        document = None
+    if isinstance(document, (dict, list)):
+        spelling, count = json_spelling(text), 0
+
+        def swap(match):
+            nonlocal count
+            if match.group(1) is not None or json.loads(match.group(0)) != old:
+                return match.group(0)
+            count += 1
+            return '"' + json_spellings(new)[spelling] + '"'
+
+        return JSON_STRING.sub(swap, text), count
+    match = re.search(MESSAGE_CONTENT.format(re.escape(old)), text)
+    if match:
+        return text[:match.start(1)] + new + text[match.end(1):], 1
+    return text, 0
+
+
+def replace_report_in_message(data: bytes, old: str, new: str, path: tuple[int, ...] = (),
+                              keep: frozenset = frozenset()) -> tuple[bytes, int]:
+    """
+    Replaces a report wherever a stored step holds it as a report (see replace_report_text), recalculating the
+    lengths around it. A value is taken for a message if it parses and writes back to the same bytes. Fields in
+    keep, such as IDs, stay as they are.
+    """
+    if path in keep or not any(form.encode("utf-8") in data for form in [old, *json_spellings(old)]):
         return data, 0
     if path not in RESULT_TEXT_FIELDS:
         try:
@@ -3507,7 +3546,7 @@ def replace_report_in_message(data: bytes, old: str, new: str, path: tuple[int, 
             new_fields, total = [], 0
             for fn, wt, val in fields:
                 if wt == 2:
-                    val, count = replace_report_in_message(val, old, new, path + (fn,))
+                    val, count = replace_report_in_message(val, old, new, path + (fn,), keep)
                     total += count
                 new_fields.append((fn, wt, val))
             return serialize_fields(new_fields), total
@@ -3515,14 +3554,14 @@ def replace_report_in_message(data: bytes, old: str, new: str, path: tuple[int, 
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return data, 0
-    new_text, count = replace_in_json_text(text, old, new)
+    new_text, count = replace_report_text(text, old, new)
     return new_text.encode("utf-8"), count
 
 
 def replace_report_in_record(value, old: str, new: str):
-    """Replaces a whole report in every text of a transcript record."""
+    """Replaces a report in every text of a transcript record, where it stands as the report."""
     if isinstance(value, str):
-        return replace_in_json_text(value, old, new)[0]
+        return replace_report_text(value, old, new)[0]
     if isinstance(value, list):
         return [replace_report_in_record(item, old, new) for item in value]
     if isinstance(value, dict):
@@ -3903,14 +3942,11 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
     report_change = (original_report, base_report) if (replace_old and replace_new) else None
 
     # Calculate modified protobuf payload for Step target_step
-    old_bytes = original_report.encode("utf-8")
-    new_bytes = final_report.encode("utf-8")
-    # A copy of the report can be stored inside JSON arguments, where only the text it was asked to change may match
-    alternatives = [(json.dumps(original_report, ensure_ascii=False)[1:-1].encode("utf-8"),
-                     json.dumps(final_report, ensure_ascii=False)[1:-1].encode("utf-8"))]
-    if replace_old and replace_new:
-        alternatives.append((replace_old.encode("utf-8"), replace_new.encode("utf-8")))
-    new_payload, count = replace_in_result(orig_payload, old_bytes, new_bytes, alternatives=alternatives)
+    # The step keeps the report in several copies, one of which can be JSON. Each changes only where it is the report.
+    new_payload, count = replace_report_in_message(orig_payload, original_report, final_report, keep=RESULT_FIELDS_TO_KEEP)
+
+    def edit_report_lines(lines):
+        return change_report_in_lines(lines, target_step, target_step, original_report, final_report)
 
     # Synthesize Step target_step + 1 system message if crash
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -3978,10 +4014,10 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
     inspect_history_path = os.path.join(src_dir, "history.jsonl")
 
     if dry_run:
-        tf_del = modify_or_truncate_jsonl(inspect_tf_path, target_step, modify_step=target_step, old_str=original_report, new_str=final_report, dry_run=True)
-        tc_del = modify_or_truncate_jsonl(inspect_tc_path, target_step, modify_step=target_step, old_str=original_report, new_str=final_report, dry_run=True)
-        cf_del_lines, cf_del_files = modify_or_truncate_chunks(inspect_chunks_full, target_step, modify_step=target_step, old_str=original_report, new_str=final_report, dry_run=True)
-        cc_del_lines, cc_del_files = modify_or_truncate_chunks(inspect_chunks_comp, target_step, modify_step=target_step, old_str=original_report, new_str=final_report, dry_run=True)
+        tf_del = rewrite_jsonl(inspect_tf_path, edit_report_lines, dry_run=True)
+        tc_del = rewrite_jsonl(inspect_tc_path, edit_report_lines, dry_run=True)
+        cf_del_lines, cf_del_files = rewrite_chunks(inspect_chunks_full, edit_report_lines, dry_run=True)
+        cc_del_lines, cc_del_files = rewrite_chunks(inspect_chunks_comp, edit_report_lines, dry_run=True)
         hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True)
 
         if source_conv_id:
@@ -4117,8 +4153,8 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
                 pass
 
     # 4. Modify and truncate transcripts
-    tf_removed = modify_or_truncate_jsonl(transcript_full_path, target_step, modify_step=target_step, old_str=original_report, new_str=final_report, dry_run=False)
-    tc_removed = modify_or_truncate_jsonl(transcript_compact_path, target_step, modify_step=target_step, old_str=original_report, new_str=final_report, dry_run=False)
+    tf_removed = rewrite_jsonl(transcript_full_path, edit_report_lines, dry_run=False)
+    tc_removed = rewrite_jsonl(transcript_compact_path, edit_report_lines, dry_run=False)
 
     if subagent_exit == "crash":
         sys_full_line = json.dumps({
@@ -4136,8 +4172,8 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
                     f.write(sys_full_line)
 
     # 5. Modify and truncate chunk files
-    cf_rem, cf_del = modify_or_truncate_chunks(chunks_full_dir, target_step, modify_step=target_step, old_str=original_report, new_str=final_report, dry_run=False)
-    cc_rem, cc_del = modify_or_truncate_chunks(chunks_compact_dir, target_step, modify_step=target_step, old_str=original_report, new_str=final_report, dry_run=False)
+    cf_rem, cf_del = rewrite_chunks(chunks_full_dir, edit_report_lines, dry_run=False)
+    cc_rem, cc_del = rewrite_chunks(chunks_compact_dir, edit_report_lines, dry_run=False)
 
     if subagent_exit == "crash":
         for cdir in [chunks_full_dir, chunks_compact_dir]:

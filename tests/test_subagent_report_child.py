@@ -167,3 +167,14 @@ def test_any_report_edit_changes_only_the_report_in_the_sending_step(base_dir, t
     edit_report(monkeypatch, session, old, new)
 
     assert child_steps(session) == {0: b"child step", 1: shape_plain(old), SENDING_STEP: sending_payload(report.replace(old, new))}
+
+
+@pytest.mark.parametrize("report", ["1", "-", "Recipient", CONV[:8], "Message"])
+def test_a_short_report_changes_only_the_message_in_the_sending_step(base_dir, monkeypatch, report):
+    """A short report also appears in the call's other arguments, such as the recipient's ID, which must stay."""
+    set_report(base_dir, report)
+    set_step_payload(base_dir, CHILD, SENDING_STEP, sending_payload(report))
+
+    edit_report(monkeypatch, base_dir, report, "NEW")
+
+    assert child_steps(base_dir)[SENDING_STEP] == sending_payload("NEW")
