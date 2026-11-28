@@ -5860,7 +5860,8 @@ def clone_kept_subagents(base_dir: str, source_id: str, new_parent_id: str, last
         copy_database(child_db, os.path.join(base_dir, "conversations", f"{clone_id}.db"))
         child_brain = os.path.join(base_dir, "brain", child_id)
         if os.path.isdir(child_brain):
-            shutil.copytree(child_brain, os.path.join(base_dir, "brain", clone_id), symlinks=True)
+            # Links become copies, as in the parent's copy: a link kept as a link could lead back into the original
+            shutil.copytree(child_brain, os.path.join(base_dir, "brain", clone_id), symlinks=False)
 
         if not child.get("_no_catalog_row"):
             row = dict(child, conversation_id=clone_id)

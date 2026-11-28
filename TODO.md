@@ -19,6 +19,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] A fork copied each subagent's folder keeping links as links, unlike the parent's, so a link pointing into the
+  original subagent by its full path let the fork's copy write into the original. Subagents are now copied the way
+  the parent is, with links replaced by copies of what they point to.
 - [x] A per-task `--task-output` value for a task the change does not write, such as a typo, was ignored without a
   word. Outside task steps, where the affected tasks are known before the change, such a value now gets a note.
 - [x] Every change deleted `presence/<id>.lock` and edited the session even while agy had it open, so agy could
