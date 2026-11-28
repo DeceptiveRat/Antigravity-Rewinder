@@ -140,6 +140,7 @@ These options change only the logs, not what the agent was told. To change a tas
 ```bash
 python3 Antigravity_Rewind.py -d ~/.gemini/antigravity-cli -c <conversation_id> 1 -o /tmp/experiment_session
 ```
+The destination must be outside the folder given with `-d`, and must not hold it, or the command stops before copying.
 
 ### Preview Changes Without Writing (Dry-Run)
 ```bash

@@ -6072,6 +6072,23 @@ def list_conversation_branches(base_dir: str) -> None:
         print()
 
 
+def overlaps(first: str, second: str) -> bool:
+    """Whether two folders are the same, or one holds the other, once links are followed."""
+    a, b = os.path.realpath(first).rstrip(os.sep), os.path.realpath(second).rstrip(os.sep)
+    return a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep)
+
+
+def refuse_overlapping_out_dir(raw_source: str, raw_dest: str) -> None:
+    """
+    A copy into the source would copy itself again at every level, and a copy into a folder above the source writes
+    beside the original and then changes the original. Both stop here, before anything is copied.
+    """
+    if overlaps(raw_source, raw_dest):
+        print_standout_box([f"Error: --out-dir must be a folder outside {raw_source}, and must not hold it. Nothing was copied."],
+                           border_char="!", file=sys.stderr)
+        sys.exit(1)
+
+
 class ArgumentParser(argparse.ArgumentParser):
     """argparse takes a value such as "--verbose" for an option. The error then says how to write it as a value."""
 
@@ -6293,6 +6310,8 @@ def main():
             sys.exit(1)
         raw_source = os.path.abspath(os.path.expanduser(args.dir))
         raw_dest = os.path.abspath(os.path.expanduser(args.out_dir)) if args.out_dir else raw_source
+        if args.out_dir:
+            refuse_overlapping_out_dir(raw_source, raw_dest)
 
         if raw_dest != raw_source:
             if args.dry_run:
@@ -6332,6 +6351,8 @@ def main():
                     border_char="!", file=sys.stderr
                 )
                 sys.exit(1)
+            if args.out_dir:
+                refuse_overlapping_out_dir(raw_source, raw_dest)
 
             # Step validation: verify step exists and belongs to either prompt or an intervenable tool call
             try:

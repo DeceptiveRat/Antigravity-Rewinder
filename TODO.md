@@ -23,6 +23,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] `--out-dir` inside the source folder made the copy include itself, level after level, with a full copy at each,
+  until Python's recursion limit. `--out-dir` above the source wrote the copy beside the original and then changed
+  the original in place. Both are now refused before anything is copied, links included.
 - [x] `--tree` stopped with a TypeError when two sessions without a parent were listed and one had no recorded
   modification time, and showed "None steps" for a session without a step count. Such sessions now sort first and
   show 0 steps.
