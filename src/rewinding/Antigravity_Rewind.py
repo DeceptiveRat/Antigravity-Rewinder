@@ -3388,15 +3388,135 @@ def extract_subagent_child_step(payload: bytes) -> int | None:
     return None
 
 
+def report_spellings(report: str) -> list[str]:
+    """How JSON can spell a report: escaped keeping other characters, escaped to ASCII, and as Go writes it."""
+    kept = json.dumps(report, ensure_ascii=False)[1:-1]
+    go_style = kept.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return [kept, json.dumps(report)[1:-1], go_style]
+
+
+# An escape in a JSON text, not preceded by a backslash that would make it plain text
+JSON_ESCAPE = re.compile(r"(?<!\\)\\u([0-9a-fA-F]{4})")
+
+
+def json_spelling(document: str) -> int:
+    """
+    Which of report_spellings a JSON document uses, judged from its escapes: Go's if it escapes <, > or &, ASCII if
+    it escapes other characters beyond ASCII, and otherwise the one that keeps characters as they are.
+    """
+    codes = [int(code, 16) for code in JSON_ESCAPE.findall(document)]
+    if any(code in (0x3C, 0x3E, 0x26) for code in codes):
+        return 2
+    if any(code >= 0x80 for code in codes):
+        return 1
+    return 0
+
+
+def replace_report_in_text(text: str, old: str, new: str) -> tuple[str, int]:
+    """
+    Replaces a whole report in a text. Inside a JSON document the report is spelled escaped, so the new report is
+    written escaped the same way, or characters such as quotes and line breaks would break the document. When the
+    old report reads the same in every spelling, the document's own escapes decide how to write the new one.
+    """
+    try:
+        document = json.loads(text)
+    except ValueError:
+        document = None
+    if isinstance(document, (dict, list)):
+        old_forms, new_forms = report_spellings(old), report_spellings(new)
+        found = [index for index, form in enumerate(old_forms) if form in text]
+        if not found:
+            return text, 0
+        index = json_spelling(text) if len(set(old_forms)) == 1 else found[0]
+        return text.replace(old_forms[index], new_forms[index]), text.count(old_forms[index])
+    return text.replace(old, new), text.count(old)
+
+
+def replace_report_in_message(data: bytes, old: str, new: str, path: tuple[int, ...] = ()) -> tuple[bytes, int]:
+    """
+    Replaces a whole report wherever a stored step holds it as text, recalculating the lengths around it. A value is
+    taken for a message if it parses and writes back to the same bytes. A message that holds the report only across
+    the boundary of two fields is left as it is, as no text there holds it.
+    """
+    if not any(form.encode("utf-8") in data for form in [old, *report_spellings(old)]):
+        return data, 0
+    if path not in RESULT_TEXT_FIELDS:
+        try:
+            fields = parse_fields(data)
+        except ValueError:
+            fields = None
+        if fields and serialize_fields(fields) == data:
+            new_fields, total = [], 0
+            for fn, wt, val in fields:
+                if wt == 2:
+                    val, count = replace_report_in_message(val, old, new, path + (fn,))
+                    total += count
+                new_fields.append((fn, wt, val))
+            return serialize_fields(new_fields), total
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data, 0
+    new_text, count = replace_report_in_text(text, old, new)
+    return new_text.encode("utf-8"), count
+
+
+def replace_report_in_record(value, old: str, new: str):
+    """Replaces a whole report in every text of a transcript record."""
+    if isinstance(value, str):
+        return replace_report_in_text(value, old, new)[0]
+    if isinstance(value, list):
+        return [replace_report_in_record(item, old, new) for item in value]
+    if isinstance(value, dict):
+        return {key: replace_report_in_record(item, old, new) for key, item in value.items()}
+    return value
+
+
+def change_report_in_lines(lines, cutoff_step: int, report_step: int | None, old: str, new: str) -> tuple[list[str], int]:
+    """Keeps the records up to cutoff_step, replacing the whole report in the record of report_step."""
+    kept, removed = [], 0
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            record = None
+        idx = record.get("step_index") if isinstance(record, dict) else None
+        if idx is not None and idx > cutoff_step:
+            removed += 1
+            continue
+        if idx is not None and idx == report_step:
+            changed = replace_report_in_record(record, old, new)
+            if changed != record:
+                line = json.dumps(changed, ensure_ascii=False) + "\n"
+        kept.append(line if line.endswith("\n") else line + "\n")
+    return kept, removed
+
+
+def rewrite_jsonl(path: str, edit_lines, dry_run: bool = False) -> int:
+    """Applies edit_lines to a transcript file. Returns the number of removed lines."""
+    if not os.path.exists(path):
+        return 0
+    with open(path, "r", encoding="utf-8") as f:
+        kept, removed = edit_lines(f)
+    if not dry_run:
+        with open(path, "w", encoding="utf-8") as f:
+            f.writelines(kept)
+    return removed
+
+
 def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: int,
                             subagent_exit: str = "crash",
                             cutoff_ms: float = None,
                             cutoff_iso: str = None,
-                            replace_old: str = None, replace_new: str = None,
+                            report_change: tuple[str, str] | None = None,
                             dry_run: bool = False) -> dict:
     """
     Synchronizes and cleans all artifacts for a child subagent when rewinding:
-    1. Truncates child database (steps, gen_metadata, executor_metadata, and substitutes report in step payload).
+    1. Truncates child database (steps, gen_metadata, executor_metadata). With report_change, an (old report,
+       new report) pair, the step that sent the report, child_step_index, then holds the new report instead. Nothing
+       else in the subagent's history changes, as the edit is to what it reported, not to what it saw.
     2. Truncates child transcript files (transcript_full.jsonl, transcript.jsonl, and chunk logs).
     3. Prunes child step output artifact directories (brain/<child_uuid>/.system_generated/steps/).
     4. Updates child summary record in conversation_summaries.db (step_count, status, killed, not_fully_idle, raw_summary, last_modified_time).
@@ -3413,10 +3533,13 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
         "messages_purged": 0,
         "read_json_pruned": 0,
         "summary_updated": False,
+        "report_changed": False,
+        "has_database": False,
     }
 
     child_db_path = os.path.join(base_dir, "conversations", f"{child_uuid}.db")
     if os.path.exists(child_db_path):
+        result["has_database"] = True
         with open_database(child_db_path) as conn:
             cur = conn.cursor()
             cnt_row = cur.execute("SELECT count(*) FROM steps WHERE idx > ?", (child_step_index,)).fetchone()
@@ -3428,19 +3551,21 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
             ).fetchone()
             child_model_turns = m_row[0] if m_row else 0
 
+            sent_payload = None
+            if report_change:
+                row = cur.execute("SELECT step_payload FROM steps WHERE idx = ?", (child_step_index,)).fetchone()
+                if row and isinstance(row[0], bytes):
+                    new_payload, count = replace_report_in_message(row[0], *report_change)
+                    if count:
+                        sent_payload = new_payload
+                        result["report_changed"] = True
+
             if not dry_run:
                 cur.execute("DELETE FROM steps WHERE idx > ?", (child_step_index,))
                 cur.execute("DELETE FROM gen_metadata WHERE idx >= ?", (child_model_turns,))
                 cur.execute("DELETE FROM executor_metadata WHERE idx >= ?", (child_model_turns,))
-
-                if replace_old and replace_new:
-                    old_bytes = replace_old.encode("utf-8")
-                    new_bytes = replace_new.encode("utf-8")
-                    for r_idx, r_payload in cur.execute("SELECT idx, step_payload FROM steps WHERE idx <= ?", (child_step_index,)).fetchall():
-                        if r_payload and old_bytes in r_payload:
-                            new_payload, count = replace_in_result(r_payload, old_bytes, new_bytes)
-                            if count:
-                                cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, r_idx))
+                if sent_payload is not None:
+                    cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (sent_payload, child_step_index))
 
     child_brain_dir = os.path.join(base_dir, "brain", child_uuid)
     child_logs_dir = os.path.join(child_brain_dir, ".system_generated", "logs")
@@ -3449,18 +3574,19 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
     child_chunks_full = os.path.join(child_logs_dir, "chunks", "transcript_full")
     child_chunks_compact = os.path.join(child_logs_dir, "chunks", "transcript")
 
-    modify_step = (child_step_index - 1) if (replace_old and replace_new and child_step_index >= 1) else None
+    # The transcripts change where the database did, so the records agree
+    report_step = child_step_index if result["report_changed"] else None
+    old_report, new_report = report_change or ("", "")
 
-    c_tf_rem = modify_or_truncate_jsonl(child_tf, child_step_index, modify_step=modify_step,
-                                        old_str=replace_old, new_str=replace_new, dry_run=dry_run)
-    c_tc_rem = modify_or_truncate_jsonl(child_tc, child_step_index, modify_step=modify_step,
-                                        old_str=replace_old, new_str=replace_new, dry_run=dry_run)
+    def edit_lines(lines):
+        return change_report_in_lines(lines, child_step_index, report_step, old_report, new_report)
+
+    c_tf_rem = rewrite_jsonl(child_tf, edit_lines, dry_run=dry_run)
+    c_tc_rem = rewrite_jsonl(child_tc, edit_lines, dry_run=dry_run)
     result["transcripts_truncated"] = c_tf_rem + c_tc_rem
 
-    c_cf_rem, c_cf_del = modify_or_truncate_chunks(child_chunks_full, child_step_index, modify_step=modify_step,
-                                                   old_str=replace_old, new_str=replace_new, dry_run=dry_run)
-    c_cc_rem, c_cc_del = modify_or_truncate_chunks(child_chunks_compact, child_step_index, modify_step=modify_step,
-                                                   old_str=replace_old, new_str=replace_new, dry_run=dry_run)
+    c_cf_rem, c_cf_del = rewrite_chunks(child_chunks_full, edit_lines, dry_run=dry_run)
+    c_cc_rem, c_cc_del = rewrite_chunks(child_chunks_compact, edit_lines, dry_run=dry_run)
     result["chunks_truncated"] = c_cf_rem + c_cc_rem
     result["chunks_deleted"] = c_cf_del + c_cc_del
 
@@ -3715,6 +3841,8 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
         raise ValueError(f"Unsupported --subagent-exit mode '{subagent_exit}'. Must be 'crash', 'complete', or 'keep-alive'.")
 
     final_report = base_report + trailer
+    # The subagent sent the report, so its own record of sending it changes too, without the parent's exit notice
+    report_change = (original_report, base_report) if (replace_old and replace_new) else None
 
     # Calculate modified protobuf payload for Step target_step
     old_bytes = original_report.encode("utf-8")
@@ -3839,13 +3967,17 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
                 subagent_exit=subagent_exit,
                 cutoff_ms=cutoff_ms,
                 cutoff_iso=now_iso,
-                replace_old=replace_old, replace_new=replace_new,
+                report_change=report_change,
                 dry_run=True
             )
             print(f"[DRY-RUN] Child subagent ({sender_uuid}) steps to keep: 0 to {child_step_index}")
             print(f"[DRY-RUN] Child subagent steps to delete from DB: {c_res['db_steps_deleted']}")
             print(f"[DRY-RUN] Child transcript lines to truncate: {c_res['transcripts_truncated']}")
             print(f"[DRY-RUN] Child step artifact dirs to purge: {c_res['step_dirs_purged']}")
+            if c_res["report_changed"]:
+                print(f"[DRY-RUN] Child step {child_step_index}, which sent the report, would hold the new report.")
+            elif report_change and c_res["has_database"]:
+                print(f"[DRY-RUN] Child step {child_step_index} does not hold the original report, so it would stay as it is.")
         conn.close()
         return
 
@@ -3859,8 +3991,7 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
             subagent_exit=subagent_exit,
             cutoff_ms=cutoff_ms,
             cutoff_iso=now_iso,
-            replace_old=replace_old,
-            replace_new=replace_new,
+            report_change=report_change,
             dry_run=False
         )
 
@@ -4093,6 +4224,11 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
             print(f"    * Pruned {child_clean_res['read_json_pruned']} orphan key(s) from child read.json.")
         if child_clean_res.get("summary_updated"):
             print(f"    * Updated child summary in conversation_summaries.db (step_count={child_step_index + 1}, raw_summary=NULL).")
+        if child_clean_res.get("report_changed"):
+            print(f"    * Changed the report in child step {child_step_index}, where the subagent sent it.")
+    if child_clean_res.get("has_database") and report_change and not child_clean_res.get("report_changed"):
+        print(f"  - Note: step {child_step_index} of subagent {sender_uuid} does not hold the original report, "
+              "so the subagent's own record of sending it was left as it is.")
     print(f"  - Armed conversation_summaries.db (step_count={total_remaining_steps}, status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1).")
     print(f"  - Purged protobuf summary cache: jetbox_summaries_proto.pb.")
     print(f"\nYou can now resume Antigravity with:")

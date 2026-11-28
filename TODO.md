@@ -8,16 +8,20 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 - [ ] `--cleanup` renumbers each later step's path to its own folder, but not a later step's path to another renumbered
   folder (for example a `view_file` of a page that `read_url_content` saved after the resume), and not the paths in
   transcript lines. Fix: rewrite every reference to a renumbered folder.
-- [ ] Changing a subagent report with `--replace-old/--replace-new` replaces the text in every kept step of the
-  subagent's database, its own tool results included, but in only one transcript line. Decided: change only the
-  subagent steps that hold the whole original report, which is where it sent the report, and make the transcripts
-  match the database.
+- [ ] In the parent's report step, the new report is written as plain text into every copy of the old one. When the
+  old report has no characters JSON escapes, it also matches inside a copy stored as JSON, and a new report with
+  quotes or line breaks (the crash notice adds two line breaks) leaves that JSON broken. Fix: write the new report
+  escaped the way each JSON copy is, as the subagent side now does.
 - [ ] `--task-output`, `--error-output` and `--replace-web-content` read a file whenever the text given names an
   existing file, so literal text can be replaced by a file's contents with no sign of it. Fix: say when a file was read.
 - [ ] Without the optional ACTF parser, a text search labels every step that is not a prompt as `RESPONSE`, so tool
   results and system messages are shown as model responses. Fix: label them as `--list` does.
 
 ## Needs your decision
+
+- [ ] `--replace-text` and `--replace-file` on a subagent report change what the parent received, but not the
+  subagent's own record of sending it, which `--replace-old/--replace-new` now changes. Should they change it too?
+  It changes what a resumed subagent remembers saying, so I left it as it was.
 
 ## Won't do
 
@@ -26,6 +30,10 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] Changing a subagent report with `--replace-old/--replace-new` replaced the search text in every kept step of the
+  subagent's database, its own tool results included, while the transcripts changed the step before the one that
+  sent the report. Now only the step that sent it changes, only where it holds the whole report, and the database,
+  transcripts and chunks agree. Copies stored as JSON stay valid JSON. A note says when that step does not hold it.
 - [x] `--cleanup` looked only for `__AGY_KICKSTART__` unless `--kickstart-token` named another, while the proxy also
   strips the tokens in `AGY_KICKSTART_TOKEN` and `~/.kickstart_token`, so a kickstart sent with a custom token stayed
   in the session. `--cleanup` now reads the tokens the way the proxy does, refuses a blank `--kickstart-token`, and the

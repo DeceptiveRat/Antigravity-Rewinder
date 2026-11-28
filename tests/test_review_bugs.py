@@ -576,21 +576,23 @@ def test_changing_a_report_keeps_child_steps_readable(base_dir, monkeypatch, old
     text = f"{old} finished early"
     set_step_payload(base_dir, CHILD, 1, shape_plain(text))
     report = f"{old} finished the analysis"
+    set_step_payload(base_dir, CHILD, 2, shape_plain(report))
     set_step_payload(base_dir, CONV, REPORT_STEP, system_message_payload(MESSAGE_ID, CHILD, report, child_step=2))
 
     run_cli(monkeypatch, base_dir, str(REPORT_STEP), "--subagent-exit", "keep-alive", "--replace-old", old, "--replace-new", new)
 
-    assert child_steps(base_dir) == {0: b"child step", 1: shape_plain(text.replace(old, new)), 2: b"child step"}
+    # Step 2 sent the report and changes with it. Step 1 is what the subagent saw, which the edit leaves alone.
+    assert child_steps(base_dir) == {0: b"child step", 1: shape_plain(text), 2: shape_plain(report.replace(old, new))}
 
 
 def test_changing_a_report_leaves_child_metadata_alone(base_dir, monkeypatch):
     """A search for "1" must not rewrite the IDs in the child's stored steps."""
-    set_step_payload(base_dir, CHILD, 1, shape_plain("value 1"))
+    set_step_payload(base_dir, CHILD, 2, shape_plain("report 1"))
     set_step_payload(base_dir, CONV, REPORT_STEP, system_message_payload(MESSAGE_ID, CHILD, "report 1", child_step=2))
 
     run_cli(monkeypatch, base_dir, str(REPORT_STEP), "--subagent-exit", "keep-alive", "--replace-old", "1", "--replace-new", "9")
 
-    assert child_steps(base_dir)[1] == shape_plain("value 9")
+    assert child_steps(base_dir)[2] == shape_plain("report 9")
 
 
 @pytest.mark.parametrize("damage", [b"not a database at all", b"\x00" * 200])
