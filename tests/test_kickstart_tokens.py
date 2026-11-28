@@ -148,7 +148,8 @@ COUNTER = itertools.count()
 @given(token=TOKENS)
 def test_a_token_works_the_same_wherever_it_is_set(base_dir, tmp_path, monkeypatch, token):
     results = []
-    for env, file, options in [(token, None, ()), (None, token, ()), (None, None, ("--kickstart-token", token))]:
+    # The "=" form, because argparse takes a separate value such as "-x" for an option
+    for env, file, options in [(token, None, ()), (None, token, ()), (None, None, (f"--kickstart-token={token}",))]:
         session = tmp_path / str(next(COUNTER)) / "antigravity-cli"
         shutil.copytree(base_dir, session)
         configure(monkeypatch, tmp_path / str(next(COUNTER)), env, file)
