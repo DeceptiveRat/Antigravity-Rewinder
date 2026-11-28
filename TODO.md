@@ -8,10 +8,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 - [ ] `--cleanup` renumbers each later step's path to its own folder, but not a later step's path to another renumbered
   folder (for example a `view_file` of a page that `read_url_content` saved after the resume), and not the paths in
   transcript lines. Fix: rewrite every reference to a renumbered folder.
-- [ ] In the parent's report step, the new report is written as plain text into every copy of the old one. When the
-  old report has no characters JSON escapes, it also matches inside a copy stored as JSON, and a new report with
-  quotes or line breaks (the crash notice adds two line breaks) leaves that JSON broken. Fix: write the new report
-  escaped the way each JSON copy is, as the subagent side now does.
+- [ ] A value that starts with `-` and has no space, such as `--replace-old --verbose`, is taken for an option, and the
+  command stops with "expected one argument". Only `--replace-old=--verbose` works, which nothing tells the user.
+  Fix: explain the `=` form in that error and in the README.
 - [ ] `--task-output`, `--error-output` and `--replace-web-content` read a file whenever the text given names an
   existing file, so literal text can be replaced by a file's contents with no sign of it. Fix: say when a file was read.
 - [ ] Without the optional ACTF parser, a text search labels every step that is not a prompt as `RESPONSE`, so tool
@@ -30,6 +29,10 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] In the parent's report step, the new report was written as plain text into every copy of the old one, including a
+  copy stored as JSON, so a new report with quotes or line breaks (the crash and complete notices add line breaks)
+  left that JSON broken. JSON copies now get the new text escaped the way the copy spells it, which also covers copies
+  of any other text that `--replace-old/--replace-new` changes.
 - [x] Changing a subagent report with `--replace-old/--replace-new` replaced the search text in every kept step of the
   subagent's database, its own tool results included, while the transcripts changed the step before the one that
   sent the report. Now only the step that sent it changes, only where it holds the whole report, and the database,

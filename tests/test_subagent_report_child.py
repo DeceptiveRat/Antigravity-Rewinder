@@ -57,7 +57,8 @@ def sending_record(report: str) -> dict:
 
 
 def edit_report(monkeypatch, base: Path, old: str, new: str) -> None:
-    run_cli(monkeypatch, base, str(REPORT_STEP), "--subagent-exit", "keep-alive", "--replace-old", old, "--replace-new", new)
+    # The "=" form, because argparse takes a separate value such as "-x" for an option
+    run_cli(monkeypatch, base, str(REPORT_STEP), "--subagent-exit", "keep-alive", f"--replace-old={old}", f"--replace-new={new}")
 
 
 def test_only_the_sending_step_changes_in_the_subagents_database(base_dir, monkeypatch):

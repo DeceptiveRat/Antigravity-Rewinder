@@ -1326,6 +1326,68 @@ def tool_argument_values(payload: bytes) -> set[bytes]:
     return values
 
 
+# An escape in a JSON text, not preceded by a backslash that would make it plain text
+JSON_ESCAPE = re.compile(r"(?<!\\)\\u([0-9a-fA-F]{4})")
+
+
+def json_spellings(text: str) -> list[str]:
+    """How JSON can spell a text inside a string: keeping other characters, escaped to ASCII, and as Go writes it."""
+    kept = json.dumps(text, ensure_ascii=False)[1:-1]
+    go_style = kept.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return [kept, json.dumps(text)[1:-1], go_style]
+
+
+def json_spelling(document: str) -> int:
+    """
+    Which of json_spellings a JSON document uses, judged from its escapes: Go's if it escapes <, > or &, ASCII if it
+    escapes other characters beyond ASCII, and otherwise the one that keeps characters as they are.
+    """
+    codes = [int(code, 16) for code in JSON_ESCAPE.findall(document)]
+    if any(code in (0x3C, 0x3E, 0x26) for code in codes):
+        return 2
+    if any(code >= 0x80 for code in codes):
+        return 1
+    return 0
+
+
+def replace_in_json_text(text: str, old: str, new: str) -> tuple[str, int]:
+    """
+    Replaces old with new in a text. Inside a JSON document a text is spelled escaped, so the new text is written
+    escaped the same way, or characters such as quotes and line breaks would break the document. When the old text
+    reads the same in every spelling, the document's own escapes decide how to write the new one. Any other text,
+    and a document that holds the old text only unescaped, is changed as it is.
+    """
+    try:
+        document = json.loads(text)
+    except ValueError:
+        document = None
+    if isinstance(document, (dict, list)):
+        old_forms, new_forms = json_spellings(old), json_spellings(new)
+        found = [index for index, form in enumerate(old_forms) if form in text]
+        if found:
+            index = json_spelling(text) if len(set(old_forms)) == 1 else found[0]
+            return text.replace(old_forms[index], new_forms[index]), text.count(old_forms[index])
+    count = text.count(old)
+    return (text.replace(old, new), count) if count else (text, 0)
+
+
+def replace_pairs_in_text(data: bytes, pairs: list[tuple[bytes, bytes]]) -> tuple[bytes, int]:
+    """Replaces the first of the (old, new) pairs that a text holds, the way replace_in_json_text does."""
+    try:
+        text = data.decode("utf-8")
+        texts = [(old.decode("utf-8"), new.decode("utf-8")) for old, new in pairs]
+    except UnicodeDecodeError:
+        for old, new in pairs:
+            if old in data:
+                return data.replace(old, new), data.count(old)
+        return data, 0
+    for old, new in texts:
+        changed, count = replace_in_json_text(text, old, new)
+        if count:
+            return changed.encode("utf-8"), count
+    return data, 0
+
+
 def replace_in_result(data: bytes, old_bytes: bytes, new_bytes: bytes, path: tuple[int, ...] = (),
                       arguments: set[bytes] = None, alternatives: list[tuple[bytes, bytes]] = ()) -> tuple[bytes, int]:
     """
@@ -1342,10 +1404,17 @@ def replace_in_result(data: bytes, old_bytes: bytes, new_bytes: bytes, path: tup
     try:
         fields = parse_fields(data)
     except ValueError:
-        for old, new in pairs:
-            if old in data:
-                return data.replace(old, new), data.count(old)
-        return data, 0
+        # Not a message, so it is text, which can be a JSON copy that needs the new text escaped
+        return replace_pairs_in_text(data, pairs)
+
+    # A copy stored as JSON can spell the old text escaped, so a field holding any spelling of it is looked into
+    searched = set()
+    for old, _ in pairs:
+        searched.add(old)
+        try:
+            searched.update(form.encode("utf-8") for form in json_spellings(old.decode("utf-8")))
+        except UnicodeDecodeError:
+            pass
 
     new_fields = []
     total_count = 0
@@ -1362,13 +1431,13 @@ def replace_in_result(data: bytes, old_bytes: bytes, new_bytes: bytes, path: tup
                 if numbered is not None:
                     val = numbered.encode("utf-8")
                     count = 1
-            if count == 0:
+            if count == 0 and here in RESULT_TEXT_FIELDS:
                 pair = next((pair for pair in pairs if pair[0] in val), None)
-                if pair and here in RESULT_TEXT_FIELDS:
+                if pair:
                     count = val.count(pair[0])
                     val = val.replace(*pair)
-                elif pair and val not in arguments:
-                    val, count = replace_in_result(val, old_bytes, new_bytes, here, arguments, alternatives)
+            elif count == 0 and val not in arguments and any(form in val for form in searched):
+                val, count = replace_in_result(val, old_bytes, new_bytes, here, arguments, alternatives)
             total_count += count
         new_fields.append((fn, wt, val))
     return serialize_fields(new_fields), total_count
@@ -3388,57 +3457,13 @@ def extract_subagent_child_step(payload: bytes) -> int | None:
     return None
 
 
-def report_spellings(report: str) -> list[str]:
-    """How JSON can spell a report: escaped keeping other characters, escaped to ASCII, and as Go writes it."""
-    kept = json.dumps(report, ensure_ascii=False)[1:-1]
-    go_style = kept.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    return [kept, json.dumps(report)[1:-1], go_style]
-
-
-# An escape in a JSON text, not preceded by a backslash that would make it plain text
-JSON_ESCAPE = re.compile(r"(?<!\\)\\u([0-9a-fA-F]{4})")
-
-
-def json_spelling(document: str) -> int:
-    """
-    Which of report_spellings a JSON document uses, judged from its escapes: Go's if it escapes <, > or &, ASCII if
-    it escapes other characters beyond ASCII, and otherwise the one that keeps characters as they are.
-    """
-    codes = [int(code, 16) for code in JSON_ESCAPE.findall(document)]
-    if any(code in (0x3C, 0x3E, 0x26) for code in codes):
-        return 2
-    if any(code >= 0x80 for code in codes):
-        return 1
-    return 0
-
-
-def replace_report_in_text(text: str, old: str, new: str) -> tuple[str, int]:
-    """
-    Replaces a whole report in a text. Inside a JSON document the report is spelled escaped, so the new report is
-    written escaped the same way, or characters such as quotes and line breaks would break the document. When the
-    old report reads the same in every spelling, the document's own escapes decide how to write the new one.
-    """
-    try:
-        document = json.loads(text)
-    except ValueError:
-        document = None
-    if isinstance(document, (dict, list)):
-        old_forms, new_forms = report_spellings(old), report_spellings(new)
-        found = [index for index, form in enumerate(old_forms) if form in text]
-        if not found:
-            return text, 0
-        index = json_spelling(text) if len(set(old_forms)) == 1 else found[0]
-        return text.replace(old_forms[index], new_forms[index]), text.count(old_forms[index])
-    return text.replace(old, new), text.count(old)
-
-
 def replace_report_in_message(data: bytes, old: str, new: str, path: tuple[int, ...] = ()) -> tuple[bytes, int]:
     """
     Replaces a whole report wherever a stored step holds it as text, recalculating the lengths around it. A value is
     taken for a message if it parses and writes back to the same bytes. A message that holds the report only across
     the boundary of two fields is left as it is, as no text there holds it.
     """
-    if not any(form.encode("utf-8") in data for form in [old, *report_spellings(old)]):
+    if not any(form.encode("utf-8") in data for form in [old, *json_spellings(old)]):
         return data, 0
     if path not in RESULT_TEXT_FIELDS:
         try:
@@ -3457,14 +3482,14 @@ def replace_report_in_message(data: bytes, old: str, new: str, path: tuple[int, 
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return data, 0
-    new_text, count = replace_report_in_text(text, old, new)
+    new_text, count = replace_in_json_text(text, old, new)
     return new_text.encode("utf-8"), count
 
 
 def replace_report_in_record(value, old: str, new: str):
     """Replaces a whole report in every text of a transcript record."""
     if isinstance(value, str):
-        return replace_report_in_text(value, old, new)[0]
+        return replace_in_json_text(value, old, new)[0]
     if isinstance(value, list):
         return [replace_report_in_record(item, old, new) for item in value]
     if isinstance(value, dict):
