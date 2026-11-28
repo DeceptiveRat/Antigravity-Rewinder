@@ -33,6 +33,9 @@ STEP_TYPE_MODEL_RESPONSE = 15
 # Size at which Antigravity cuts a transcript into chunk files
 CHUNK_SIZE = 102400
 
+# Transcripts and history.jsonl are read and written with errors="surrogateescape": agy appends to them as it goes,
+# so a write that stopped part way can leave a line cut inside a character, which must pass through unchanged
+
 # Path resolution relative to repository structure
 REAL_FILE = os.path.realpath(__file__)
 REAL_DIR = os.path.dirname(REAL_FILE)
@@ -175,7 +178,7 @@ def get_conversation_info(base_dir: str, conv_id: str) -> tuple[int, str]:
     for tp in transcript_candidates:
         if os.path.exists(tp):
             try:
-                with open(tp, "r", encoding="utf-8") as f:
+                with open(tp, "r", encoding="utf-8", errors="surrogateescape") as f:
                     for line in f:
                         if not line.strip():
                             continue
@@ -195,7 +198,7 @@ def get_conversation_info(base_dir: str, conv_id: str) -> tuple[int, str]:
     hist_path = os.path.join(base_dir, "history.jsonl")
     if os.path.exists(hist_path):
         try:
-            with open(hist_path, "r", encoding="utf-8") as f:
+            with open(hist_path, "r", encoding="utf-8", errors="surrogateescape") as f:
                 for line in f:
                     if not line.strip():
                         continue
@@ -331,7 +334,7 @@ def load_transcript_fallback(base_dir: str, conv_id: str):
     for path in candidates:
         if os.path.exists(path):
             steps = []
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
                 for line in f:
                     line = line.strip()
                     if line:
@@ -711,7 +714,7 @@ def show_step(base_dir: str, conv_id: str, target_step: int):
     raw_step_data = None
     src_tf = transcript_full_path if os.path.exists(transcript_full_path) else transcript_compact_path
     if os.path.exists(src_tf):
-        with open(src_tf, "r", encoding="utf-8") as f:
+        with open(src_tf, "r", encoding="utf-8", errors="surrogateescape") as f:
             for line in f:
                 if not line.strip():
                     continue
@@ -961,10 +964,10 @@ def count_or_truncate_jsonl(path: str, target_step: int, dry_run: bool = False) 
     """Keeps only records with step_index < target_step. Returns number of removed lines."""
     if not os.path.exists(path):
         return 0
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
         kept, removed = truncate_lines(f, target_step)
     if not dry_run:
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.writelines(kept)
     return removed
 
@@ -975,10 +978,10 @@ def modify_or_truncate_jsonl(path: str, cutoff_step: int, modify_step: int = Non
     """Applies modify_or_truncate_lines to a transcript file. Returns number of removed lines."""
     if not os.path.exists(path):
         return 0
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
         kept, removed = modify_or_truncate_lines(f, cutoff_step, modify_step, old_str, new_str, dry_run, whole_result)
     if not dry_run:
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.writelines(kept)
     return removed
 
@@ -1040,7 +1043,7 @@ def discarded_timeline(transcript_path: str, first_discarded: int) -> tuple[int 
     rewound_prompts = set()
     if not transcript_path or not os.path.exists(transcript_path):
         return cutoff_ms, prompt_cutoff_ms, rewound_prompts
-    with open(transcript_path, "r", encoding="utf-8") as f:
+    with open(transcript_path, "r", encoding="utf-8", errors="surrogateescape") as f:
         for line in f:
             try:
                 data = json.loads(line)
@@ -1078,7 +1081,7 @@ def count_or_filter_history(history_path: str, conv_id: str, cutoff_ms: int, rew
         return 0
     kept = []
     removed = 0
-    with open(history_path, "r", encoding="utf-8") as f:
+    with open(history_path, "r", encoding="utf-8", errors="surrogateescape") as f:
         for line in f:
             if not line.strip():
                 continue
@@ -1106,7 +1109,7 @@ def count_or_filter_history(history_path: str, conv_id: str, cutoff_ms: int, rew
                 kept.append(line if line.endswith("\n") else line + "\n")
 
     if not dry_run:
-        with open(history_path, "w", encoding="utf-8") as f:
+        with open(history_path, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.writelines(kept)
     return removed
 
@@ -1911,7 +1914,7 @@ def find_downstream_task_completions(base_dir: str, conv_id: str, cutoff_step: i
     completions = []
     seen = set()
     if os.path.exists(tf_path):
-        with open(tf_path, "r", encoding="utf-8") as f:
+        with open(tf_path, "r", encoding="utf-8", errors="surrogateescape") as f:
             for line in f:
                 if not line.strip():
                     continue
@@ -2112,7 +2115,7 @@ def extract_content_from_transcript(transcript_path: str, step_idx: int) -> str 
     if not transcript_path or not os.path.exists(transcript_path):
         return None
     try:
-        with open(transcript_path, "r", encoding="utf-8") as f:
+        with open(transcript_path, "r", encoding="utf-8", errors="surrogateescape") as f:
             for line in f:
                 if not line.strip():
                     continue
@@ -2140,7 +2143,7 @@ def extract_url_from_step(base_dir: str, conv_id: str, target_step: int, result_
     for tp in transcript_paths:
         if os.path.exists(tp):
             try:
-                with open(tp, "r", encoding="utf-8") as f:
+                with open(tp, "r", encoding="utf-8", errors="surrogateescape") as f:
                     for line in f:
                         if not line.strip():
                             continue
@@ -2170,7 +2173,7 @@ def extract_url_from_step(base_dir: str, conv_id: str, target_step: int, result_
         for tp in transcript_paths:
             if os.path.exists(tp):
                 try:
-                    with open(tp, "r", encoding="utf-8") as f:
+                    with open(tp, "r", encoding="utf-8", errors="surrogateescape") as f:
                         for line in f:
                             if not line.strip():
                                 continue
@@ -2206,7 +2209,7 @@ def extract_inquiry_questions(base_dir: str, conv_id: str, target_step: int, pay
     for tp in transcript_paths:
         if os.path.exists(tp):
             try:
-                with open(tp, "r", encoding="utf-8") as f:
+                with open(tp, "r", encoding="utf-8", errors="surrogateescape") as f:
                     for line in f:
                         if not line.strip():
                             continue
@@ -2560,7 +2563,7 @@ def step_records(base_dir: str, conv_id: str, step_idx: int | None = None) -> di
         path = os.path.join(base_dir, "brain", conv_id, ".system_generated", "logs", name)
         if not os.path.exists(path):
             continue
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
             for line in f:
                 try:
                     data = json.loads(line)
@@ -2940,7 +2943,7 @@ def find_last_result_step(cur: sqlite3.Cursor, transcript_path: str, call_step: 
     """
     call_count = 1
     if os.path.exists(transcript_path):
-        with open(transcript_path, "r", encoding="utf-8") as f:
+        with open(transcript_path, "r", encoding="utf-8", errors="surrogateescape") as f:
             for line in f:
                 if not line.strip():
                     continue
@@ -3677,10 +3680,10 @@ def rewrite_jsonl(path: str, edit_lines, dry_run: bool = False) -> int:
     """Applies edit_lines to a transcript file. Returns the number of removed lines."""
     if not os.path.exists(path):
         return 0
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
         kept, removed = edit_lines(f)
     if not dry_run:
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.writelines(kept)
     return removed
 
@@ -3898,7 +3901,7 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
             src_tf = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
 
         if not sender_uuid and os.path.exists(src_tf):
-            with open(src_tf, "r", encoding="utf-8") as f:
+            with open(src_tf, "r", encoding="utf-8", errors="surrogateescape") as f:
                 for line in f:
                     if not line.strip():
                         continue
@@ -4198,7 +4201,7 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
 
         for tp in [transcript_full_path, transcript_compact_path]:
             if os.path.exists(tp):
-                with open(tp, "a", encoding="utf-8") as f:
+                with open(tp, "a", encoding="utf-8", errors="surrogateescape") as f:
                     f.write(sys_full_line)
 
     # 5. Modify and truncate chunk files
@@ -4517,7 +4520,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
             task_id = None
 
             if os.path.exists(src_tf):
-                with open(src_tf, "r", encoding="utf-8") as f:
+                with open(src_tf, "r", encoding="utf-8", errors="surrogateescape") as f:
                     for line in f:
                         if not line.strip():
                             continue
@@ -4781,7 +4784,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
             step_iso_ts = None
             orig_transcript_content = None
             if os.path.exists(src_tf):
-                with open(src_tf, "r", encoding="utf-8") as f:
+                with open(src_tf, "r", encoding="utf-8", errors="surrogateescape") as f:
                     for line in f:
                         if not line.strip():
                             continue
@@ -5177,11 +5180,11 @@ def remove_step_and_shift_jsonl(path: str, remove_step: int, dry_run: bool = Fal
     """Applies remove_step_and_shift_lines to a transcript file. Returns number of removed lines."""
     if not os.path.exists(path):
         return 0
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
         kept, removed = remove_step_and_shift_lines(f, remove_step, conv_id)
     # Written even if the line was not there: a transcript can leave a step out, and later steps still move
     if not dry_run:
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.writelines(kept)
     return removed
 
@@ -5317,7 +5320,7 @@ def find_kickstart_notices(cur: sqlite3.Cursor, transcript_path: str, kickstart_
     """
     shown = {}
     if os.path.exists(transcript_path):
-        with open(transcript_path, "r", encoding="utf-8") as f:
+        with open(transcript_path, "r", encoding="utf-8", errors="surrogateescape") as f:
             for line in f:
                 try:
                     record = json.loads(line)
@@ -5393,7 +5396,7 @@ def execute_kickstart_cleanup(
 
         shown = {}
         if os.path.exists(transcript_full_path):
-            with open(transcript_full_path, "r", encoding="utf-8") as f:
+            with open(transcript_full_path, "r", encoding="utf-8", errors="surrogateescape") as f:
                 for line in f:
                     try:
                         record = json.loads(line)
@@ -5491,7 +5494,7 @@ def execute_kickstart_cleanup(
     # 6. Filter history.jsonl
     if os.path.exists(target_history_path):
         kept_hist = []
-        with open(target_history_path, "r", encoding="utf-8") as f:
+        with open(target_history_path, "r", encoding="utf-8", errors="surrogateescape") as f:
             for line in f:
                 try:
                     entry = json.loads(line)
@@ -5502,7 +5505,7 @@ def execute_kickstart_cleanup(
                         and isinstance(entry.get("display"), str) and typed_prompt(entry["display"]) in tokens):
                     continue
                 kept_hist.append(line)
-        with open(target_history_path, "w", encoding="utf-8") as f:
+        with open(target_history_path, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.writelines(kept_hist)
 
     # 7. Remove the notices' message files, and their entries in read.json

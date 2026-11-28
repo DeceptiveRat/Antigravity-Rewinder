@@ -157,7 +157,7 @@ class SessionDataLoader:
         tf_src = transcript_full if os.path.exists(transcript_full) else transcript_compact
         if os.path.exists(tf_src):
             try:
-                with open(tf_src, "r", encoding="utf-8") as f:
+                with open(tf_src, "r", encoding="utf-8", errors="surrogateescape") as f:
                     for line in f:
                         if not line.strip():
                             continue

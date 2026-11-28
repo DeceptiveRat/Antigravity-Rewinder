@@ -19,6 +19,10 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] A transcript whose last line was cut inside a character, as when agy stops part way through a write, stopped 10
+  of 11 commands, `--list` and search with a traceback. Transcripts and `history.jsonl` are now read and written
+  keeping damaged bytes as they are, as the chunk folders were. A command that rewrites the transcript ends the cut
+  line, as it ends every line it keeps.
 - [x] A message sent before the cut but delivered by a step after it was lost to the rewound agent, although it was
   waiting at the cut. Real sessions keep a waiting message's marker, an empty file named by its ID, in
   `messages/undelivered`, and leave it out of `read.json`. Such a message now keeps its file, gets its marker back,

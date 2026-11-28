@@ -17,9 +17,19 @@ from test_forks import CHILD, CONV, base_dir, open_database_handles, run_cli  # 
 NOT_TEXT = b"\xff\xfe\x00 not text"
 
 
-def damage_transcript(base) -> None:
-    path = base / "brain" / CONV / ".system_generated" / "logs" / "transcript_full.jsonl"
-    path.write_bytes(path.read_bytes() + NOT_TEXT + b"\n")
+def damage_references(base) -> None:
+    """A parent_references table without the column the commands look rows up by, which they meet after opening."""
+    with sqlite3.connect(base / "conversations" / f"{CONV}.db") as conn:
+        conn.execute("DROP TABLE parent_references")
+        conn.execute("CREATE TABLE parent_references (position INTEGER, data BLOB)")
+    conn.close()
+
+
+def damage_references_with_a_kickstart(base) -> None:
+    from test_review_bugs import add_kickstart
+
+    add_kickstart(base, 19)
+    damage_references(base)
 
 
 def replacement_file(base):
@@ -33,11 +43,11 @@ def damage_child_database(base) -> None:
 
 
 FAILURES = [
-    pytest.param(damage_transcript, lambda base: ["19"], id="rewind-reading-a-damaged-transcript"),
+    pytest.param(damage_references, lambda base: ["19"], id="rewind-with-a-damaged-table"),
     pytest.param(lambda base: None, lambda base: ["1", "--replace-file", str(replacement_file(base))], id="tool-change-with-a-file-that-is-not-text"),
     pytest.param(lambda base: None, lambda base: ["17", "--replace-file", str(replacement_file(base))], id="task-change-with-a-file-that-is-not-text"),
     pytest.param(damage_child_database, lambda base: ["15", "--subagent-exit", "crash"], id="report-change-with-a-damaged-subagent"),
-    pytest.param(damage_transcript, lambda base: ["--cleanup"], id="cleanup-reading-a-damaged-transcript"),
+    pytest.param(damage_references_with_a_kickstart, lambda base: ["--cleanup"], id="cleanup-with-a-damaged-table"),
 ]
 
 
