@@ -2749,8 +2749,7 @@ def execute_rewind(base_dir: str, conv_id: str, target_step: int, dry_run: bool 
 
     # 1. Update conversations/<id>.db
     cur.execute("DELETE FROM steps WHERE idx >= ?", (target_step,))
-    cur.execute("DELETE FROM gen_metadata WHERE idx >= ?", (remaining_model_turns,))
-    cur.execute("DELETE FROM executor_metadata WHERE idx >= ?", (remaining_model_turns,))
+    trim_turn_metadata(cur)
     if "parent_references" in tables:
         cur.execute("DELETE FROM parent_references WHERE idx >= ?", (target_step,))
     if "battle_mode_infos" in tables:
@@ -3287,8 +3286,7 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
     if render_change:
         update_render_info(cur, result_step, render_change)
     cur.execute("DELETE FROM steps WHERE idx > ?", (last_result_step,))
-    cur.execute("DELETE FROM gen_metadata WHERE idx >= ?", (remaining_model_turns,))
-    cur.execute("DELETE FROM executor_metadata WHERE idx >= ?", (remaining_model_turns,))
+    trim_turn_metadata(cur)
     if "parent_references" in tables:
         cur.execute("DELETE FROM parent_references WHERE idx > ?", (last_result_step,))
     if "battle_mode_infos" in tables:
@@ -3683,8 +3681,7 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
 
             if not dry_run:
                 cur.execute("DELETE FROM steps WHERE idx > ?", (child_step_index,))
-                cur.execute("DELETE FROM gen_metadata WHERE idx >= ?", (child_model_turns,))
-                cur.execute("DELETE FROM executor_metadata WHERE idx >= ?", (child_model_turns,))
+                trim_turn_metadata(cur)
                 if sent_payload is not None:
                     cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (sent_payload, child_step_index))
 
@@ -4095,8 +4092,7 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
     cur.execute("DELETE FROM steps WHERE idx > ?", (target_step,))
     if subagent_exit == "crash":
         cur.execute("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, 3, ?)", (sys_step_idx, 101, sys_payload))
-    cur.execute("DELETE FROM gen_metadata WHERE idx >= ?", (remaining_model_turns,))
-    cur.execute("DELETE FROM executor_metadata WHERE idx >= ?", (remaining_model_turns,))
+    trim_turn_metadata(cur)
     if "parent_references" in tables:
         cur.execute("DELETE FROM parent_references WHERE idx > ?", (effective_cutoff_step,))
     if "battle_mode_infos" in tables:
@@ -4403,8 +4399,13 @@ def check_task_log_discrepancy(target_step: int, task_id: str | None, output_tex
         ]
 
 
-def trim_turn_metadata(cur: sqlite3.Cursor, tables: list[str]) -> None:
-    """Metadata has one row per model turn, so it must shrink along with the model steps."""
+def trim_turn_metadata(cur: sqlite3.Cursor, tables: list[str] | None = None) -> None:
+    """
+    Metadata has one row per model turn, so it must shrink along with the model steps. A database can lack either
+    table, which is then left out.
+    """
+    if tables is None:
+        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
     remaining_turns = cur.execute("SELECT COUNT(*) FROM steps WHERE step_type = ?", (STEP_TYPE_MODEL_RESPONSE,)).fetchone()[0]
     for table in ("gen_metadata", "executor_metadata"):
         if table in tables:

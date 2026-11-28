@@ -23,6 +23,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] Rewinds and the tool and subagent changes deleted from `gen_metadata` and `executor_metadata` unconditionally,
+  so on a database without one of them they stopped with "no such table", while the task change went through. All of
+  them now leave out a table the database does not have.
 - [x] `--out-dir` inside the source folder made the copy include itself, level after level, with a full copy at each,
   until Python's recursion limit. `--out-dir` above the source wrote the copy beside the original and then changed
   the original in place. Both are now refused before anything is copied, links included.
