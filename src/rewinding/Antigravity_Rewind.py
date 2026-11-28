@@ -3877,25 +3877,7 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
                 except Exception:
                     pass
 
-        if not matched_msg_file:
-            for mf in sorted(files_in(src_messages_dir, "*.json")):
-                if os.path.basename(mf) == "read.json":
-                    continue
-                try:
-                    with open(mf, "r", encoding="utf-8") as f:
-                        d = json.load(f)
-                        if d.get("recipient") == conv_id:
-                            if sender_uuid and d.get("sender") == sender_uuid:
-                                matched_msg_file = mf
-                                matched_msg_data = d
-                                break
-                            elif not sender_uuid and d.get("sender") != "system" and len(d.get("sender", "")) == 36:
-                                matched_msg_file = mf
-                                matched_msg_data = d
-                                sender_uuid = d.get("sender")
-                                break
-                except Exception:
-                    pass
+        # Only the report's own file is its message: any other file from the subagent is a different report
 
     # Resolve child_step_index
     child_step_index = child_step
@@ -4813,7 +4795,9 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
                     except Exception:
                         pass
 
-            if not matched_msg_file:
+            # A notification that names its message has only that file. One that names none is looked for by its
+            # task, and never as any task's message, which would rewrite another notification.
+            if not matched_msg_file and not msg_id and sender:
                 for mf in sorted(files_in(src_messages_dir, "*.json")):
                     if os.path.basename(mf) == "read.json":
                         continue
@@ -4821,7 +4805,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
                         with open(mf, "r", encoding="utf-8") as f:
                             d = json.load(f)
                             snd = d.get("sender", "")
-                            if (sender and snd == sender) or (not sender and "task-" in snd):
+                            if snd == sender:
                                 matched_msg_file = mf
                                 matched_msg_data = d
                                 msg_id = d.get("id")

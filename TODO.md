@@ -5,6 +5,10 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Open
 
+- [ ] Proposal, not started: the four engines and the cleanup open the conversation database and close it on their
+  normal paths only, so when a called function raises, such as for an invalid `--choice`, the handle stays open until
+  garbage collection, which the test suite reports as ResourceWarnings. Fix: open each with a context manager. Every
+  engine body would be re-indented, so it is a large change to review.
 
 ## Needs your decision
 
@@ -23,6 +27,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] When a report's or task notification's own message file was missing, the change took the first message file from
+  the same sender instead, or for a notification with no known sender any task's file, and wrote the new text into it,
+  rewriting a different report or notification. Only the step's own file changes now.
 - [x] Files were found with glob, which read `[`, `]`, `*` and `?` in the session folder's own path as a pattern, so in
   a folder such as `sessions [old]` no conversation was found, and the chunks, messages, task logs and subagent
   records that glob lists were silently left out of a change. The folder's path is now escaped everywhere.
