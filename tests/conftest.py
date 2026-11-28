@@ -1,4 +1,4 @@
-"""Shared by every test: nothing a test runs may use the network."""
+"""Shared by every test: nothing a test runs may use the network, or see the settings of whoever runs it."""
 
 import socket
 
@@ -20,3 +20,13 @@ def refuse_network(monkeypatch):
     for name in ("connect", "connect_ex", "sendto"):
         monkeypatch.setattr(socket.socket, name, refuse)
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
+
+
+@pytest.fixture(autouse=True)
+def isolate_home(monkeypatch, tmp_path_factory):
+    """
+    The kickstart token can come from AGY_KICKSTART_TOKEN and ~/.kickstart_token, so each test starts with neither:
+    an empty home folder and no token in the environment. A test that needs one sets it itself.
+    """
+    monkeypatch.delenv("AGY_KICKSTART_TOKEN", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))

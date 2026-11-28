@@ -5,10 +5,6 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Open
 
-- [ ] `--cleanup` looks only for the token given with `--kickstart-token` (default `__AGY_KICKSTART__`). The proxy also
-  takes its token from `AGY_KICKSTART_TOKEN` and `~/.kickstart_token`, so with a custom token the proxy strips the
-  kickstart but `--cleanup` cannot find it, and the README never mentions the flag. Fix: `--cleanup` uses the same
-  token sources as the proxy, and the README says how a token is chosen.
 - [ ] `--cleanup` renumbers each later step's path to its own folder, but not a later step's path to another renumbered
   folder (for example a `view_file` of a page that `read_url_content` saved after the resume), and not the paths in
   transcript lines. Fix: rewrite every reference to a renumbered folder.
@@ -18,7 +14,6 @@ Done items stay on the list, ticked, with the commit that fixed them described i
   match the database.
 - [ ] `--task-output`, `--error-output` and `--replace-web-content` read a file whenever the text given names an
   existing file, so literal text can be replaced by a file's contents with no sign of it. Fix: say when a file was read.
-- [ ] The `interceptor.py` docstring calls "Stop doing everything and standby" the default token, which it is not.
 - [ ] Without the optional ACTF parser, a text search labels every step that is not a prompt as `RESPONSE`, so tool
   results and system messages are shown as model responses. Fix: label them as `--list` does.
 
@@ -31,6 +26,11 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] `--cleanup` looked only for `__AGY_KICKSTART__` unless `--kickstart-token` named another, while the proxy also
+  strips the tokens in `AGY_KICKSTART_TOKEN` and `~/.kickstart_token`, so a kickstart sent with a custom token stayed
+  in the session. `--cleanup` now reads the tokens the way the proxy does, refuses a blank `--kickstart-token`, and the
+  README and the proxy's docstring say how a token is chosen. Every test now runs with an empty home folder and no
+  token in its environment, so a developer's own token cannot change the results.
 - [x] The `--list`, search and `--show-step` hints printed `python rewind_tool.py <step>`, a script that does not exist,
   and never said which session to act on. They now print a command that runs as printed, from any folder.
 - [x] Only two test files blocked network connections. `tests/conftest.py` now refuses connections, datagrams and name

@@ -5020,11 +5020,41 @@ def stored_texts(data: bytes) -> list[str]:
     return texts
 
 
-def is_kickstart_prompt(shown: str | None, payload: bytes | None, token: str) -> bool:
-    """Decides from the transcript line if there is one, or else from the prompt stored in the database."""
-    if shown is not None:
-        return typed_prompt(shown) == token
-    return any(typed_prompt(text) == token for text in stored_texts(payload or b""))
+DEFAULT_KICKSTART_TOKEN = "__AGY_KICKSTART__"
+
+
+def kickstart_tokens() -> list[str]:
+    """
+    The tokens the proxy strips, read the way interceptor.py reads them: the token saved in ~/.kickstart_token, then
+    AGY_KICKSTART_TOKEN, or the default when that is not set. An empty value is no token.
+    """
+    tokens = []
+    token_file = os.path.expanduser("~/.kickstart_token")
+    if os.path.isfile(token_file):
+        try:
+            with open(token_file, "r", encoding="utf-8") as f:
+                file_token = f.read().strip()
+        except (OSError, UnicodeDecodeError):
+            # The proxy ignores a file it cannot read, so it strips nothing for it
+            file_token = ""
+        if file_token:
+            tokens.append(file_token)
+    environment_token = os.environ.get("AGY_KICKSTART_TOKEN", DEFAULT_KICKSTART_TOKEN)
+    if environment_token and environment_token not in tokens:
+        tokens.append(environment_token)
+    return tokens
+
+
+def kickstart_token_of(shown: str | None, payload: bytes | None, tokens: list[str]) -> str | None:
+    """
+    Returns the token a prompt consists of, or None if it is not a kickstart. Decides from the transcript line if
+    there is one, or else from the prompt stored in the database.
+    """
+    for text in ([shown] if shown is not None else stored_texts(payload or b"")):
+        typed = typed_prompt(text)
+        if typed in tokens:
+            return typed
+    return None
 
 
 def find_kickstart_notices(cur: sqlite3.Cursor, transcript_path: str, kickstart_steps: list[int]) -> tuple[list[int], list[str]]:
@@ -5065,14 +5095,16 @@ def find_kickstart_notices(cur: sqlite3.Cursor, transcript_path: str, kickstart_
 def execute_kickstart_cleanup(
     base_dir: str,
     conv_id: str,
-    token: str = "__AGY_KICKSTART__",
+    token: str | None = None,
     dry_run: bool = False,
     source_base_dir: str | None = None
 ) -> None:
     """
-    Finds temporary kickstart step(s) containing 'token', deletes them from SQLite steps table,
-    decrements subsequent step indices, updates conversation_summaries.db and transcripts.
+    Finds temporary kickstart step(s) made of 'token', or of any token the proxy strips if none is named,
+    deletes them from SQLite steps table, decrements subsequent step indices, updates conversation_summaries.db
+    and transcripts.
     """
+    tokens = [token] if token is not None else kickstart_tokens()
     inspect_dir = source_base_dir if (dry_run and source_base_dir) else base_dir
     conv_db_path = os.path.join(inspect_dir, "conversations", f"{conv_id}.db")
     if not os.path.exists(conv_db_path):
@@ -5097,8 +5129,6 @@ def execute_kickstart_cleanup(
     target_proto_cache = os.path.join(base_dir, "jetbox_summaries_proto.pb")
     target_presence_lock = os.path.join(base_dir, "presence", f"{conv_id}.lock")
 
-    token_bytes = token.encode("utf-8")
-
     conn = sqlite3.connect(conv_db_path)
     cur = conn.cursor()
 
@@ -5119,11 +5149,13 @@ def execute_kickstart_cleanup(
                 if isinstance(record, dict) and isinstance(record.get("content"), str):
                     shown[record.get("step_index")] = record["content"]
 
-    kickstart_steps = [idx for idx, payload in candidate_rows if is_kickstart_prompt(shown.get(idx), payload, token)]
+    matched_tokens = {idx: kickstart_token_of(shown.get(idx), payload, tokens) for idx, payload in candidate_rows}
+    kickstart_steps = [idx for idx, _ in candidate_rows if matched_tokens[idx] is not None]
 
     if not kickstart_steps:
         conn.close()
-        print(f"No kickstart step containing token '{token}' was found in conversation {conv_id}.")
+        named = " or ".join(f"'{candidate}'" for candidate in tokens) or "(none: AGY_KICKSTART_TOKEN is empty)"
+        print(f"No kickstart step containing token {named} was found in conversation {conv_id}.")
         return
 
     notice_steps, notice_ids = find_kickstart_notices(cur, transcript_full_path, kickstart_steps)
@@ -5136,7 +5168,7 @@ def execute_kickstart_cleanup(
         for n_step in notice_steps:
             print(f"[DRY-RUN] Would also delete Step {n_step}, the system notice added with the kickstart.")
         for k_step in sorted(kickstart_steps, reverse=True):
-            print(f"[DRY-RUN] Found kickstart prompt at Step {k_step} containing token '{token}'.")
+            print(f"[DRY-RUN] Found kickstart prompt at Step {k_step} containing token '{matched_tokens[k_step]}'.")
             print(f"[DRY-RUN] Would delete Step {k_step} from 'steps' table.")
             print(f"[DRY-RUN] Would shift all subsequent steps (> {k_step}) by -1.")
             if "parent_references" in tables:
@@ -5219,7 +5251,7 @@ def execute_kickstart_cleanup(
                     entry = None
                 # Only this session's kickstart: a real prompt quoting the token, and other sessions, stay
                 if (isinstance(entry, dict) and entry.get("conversationId") == conv_id
-                        and isinstance(entry.get("display"), str) and typed_prompt(entry["display"]) == token):
+                        and isinstance(entry.get("display"), str) and typed_prompt(entry["display"]) in tokens):
                     continue
                 kept_hist.append(line)
         with open(target_history_path, "w", encoding="utf-8") as f:
@@ -5979,8 +6011,9 @@ def main():
     )
     parser.add_argument(
         "--kickstart-token",
-        default="__AGY_KICKSTART__",
-        help="Sentinel token used for the kickstart prompt (default: '__AGY_KICKSTART__')."
+        default=None,
+        help="Token the kickstart prompt was made of (default: the tokens the proxy strips, which are the one in "
+             "~/.kickstart_token and AGY_KICKSTART_TOKEN, or '__AGY_KICKSTART__' when that is not set)."
     )
 
     args = parser.parse_args()
@@ -6010,6 +6043,10 @@ def main():
         return
 
     if args.cleanup_kickstart:
+        # A blank token matches every empty prompt, which would then be deleted as a kickstart
+        if args.kickstart_token is not None and not args.kickstart_token.strip():
+            print_standout_box(["Error: --kickstart-token cannot be blank."], border_char="!", file=sys.stderr)
+            sys.exit(1)
         raw_source = os.path.abspath(os.path.expanduser(args.dir))
         raw_dest = os.path.abspath(os.path.expanduser(args.out_dir)) if args.out_dir else raw_source
 

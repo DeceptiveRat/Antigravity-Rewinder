@@ -6,10 +6,11 @@ Mitmproxy addon script that intercepts outbound Google Cloud / Gemini API infere
 detects the kickstart starter-motor token in the trailing user turn, and silently strips it.
 This ensures pure counterfactual causal downstream generation with zero prompt contamination.
 
-Supported Tokens:
-    - "Stop doing everything and standby" (default)
-    - "__AGY_KICKSTART__" (default fallback)
-    - Custom string via AGY_KICKSTART_TOKEN env var or ~/.kickstart_token file
+Tokens:
+    - "__AGY_KICKSTART__", or the value of the AGY_KICKSTART_TOKEN environment variable when it is set
+    - also the contents of ~/.kickstart_token, when that file exists
+A prompt is a kickstart only when it is a token and nothing else. Antigravity_Rewind.py --cleanup looks for the
+same tokens, so it must read them the same way.
 """
 
 import json
