@@ -83,6 +83,7 @@ def test_any_kept_steps_file_stays_and_late_files_go(base_dir, tmp_path, monkeyp
 
     run_cli(monkeypatch, session, str(cut))
 
-    # The oracle: a kept step's file stays; another goes if written from a second before the cut onwards
-    expected = sorted(MESSAGES[step] for step, second in written.items() if step < cut or second < cut - 1)
+    # The oracle: a kept step's file stays. A discarded step delivered every other one, so it stays, to be delivered
+    # again, if it was sent before the cut, and goes otherwise.
+    expected = sorted(MESSAGES[step] for step, second in written.items() if step < cut or second < cut)
     assert remaining(session)[0] == expected

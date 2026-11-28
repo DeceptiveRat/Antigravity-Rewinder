@@ -1150,34 +1150,107 @@ def kept_message_ids(cur: sqlite3.Cursor, last_kept_step: int) -> set[str]:
     return ids
 
 
-def is_discarded_message(path: str, cutoff_ms: int, keep_ids: set[str]) -> bool:
-    """A message file goes if it was written at or after a second before the cut, unless a kept step names it."""
-    if os.path.splitext(os.path.basename(path))[0] in keep_ids:
-        return False
-    return os.path.getmtime(path) * 1000 >= (cutoff_ms - 1000)
+def discarded_message_ids(cur: sqlite3.Cursor, last_kept_step: int) -> set[str]:
+    """The message IDs that steps after the cut name: the messages those steps delivered."""
+    ids = set()
+    for (payload,) in cur.execute("SELECT step_payload FROM steps WHERE step_type = 101 AND idx > ?", (last_kept_step,)).fetchall():
+        msg_id = extract_subagent_msg_info(payload or b"")[0]
+        if msg_id:
+            ids.add(msg_id)
+    return ids
+
+
+def undelivered_marker(messages_dir: str, msg_id: str) -> str:
+    """agy keeps an empty file named by the message's ID in messages/undelivered for each message not yet delivered."""
+    return os.path.join(messages_dir, "undelivered", msg_id)
+
+
+def message_fate(path: str, cutoff_ms: int, keep_ids: set[str], redeliver_ids: set[str]) -> str | None:
+    """
+    What a rewind does with a message file: None keeps it as it is, "redeliver" puts it back to be delivered, and
+    "remove" deletes it. A kept step's message stays. A message that a discarded step delivered, sent before the cut,
+    was waiting at the cut, so it goes back. Any other message goes if it was written from a second before the cut.
+    """
+    msg_id = os.path.splitext(os.path.basename(path))[0]
+    if msg_id in keep_ids:
+        return None
+    written_ms = os.path.getmtime(path) * 1000
+    if msg_id in redeliver_ids and written_ms < cutoff_ms:
+        return "redeliver"
+    if written_ms >= cutoff_ms - 1000:
+        return "remove"
+    return None
+
+
+def settle_message_files(messages_dir: str, cutoff_ms: int, keep_ids: set[str] = frozenset(),
+                         redeliver_ids: set[str] = frozenset(), keep_files=(), dry_run: bool = False) -> tuple[int, list[str]]:
+    """
+    Applies message_fate to every message file. A removed message loses its marker too, and a message put back gets
+    an empty marker with the message's own time. Returns how many were removed, and the IDs put back.
+    """
+    removed, put_back = 0, []
+    kept_paths = {os.path.abspath(path) for path in keep_files if path}
+    for m_path in files_in(messages_dir, "*.json"):
+        if os.path.basename(m_path) == "read.json" or os.path.abspath(m_path) in kept_paths:
+            continue
+        msg_id = os.path.splitext(os.path.basename(m_path))[0]
+        marker = undelivered_marker(messages_dir, msg_id)
+        try:
+            fate = message_fate(m_path, cutoff_ms, keep_ids, redeliver_ids)
+            if fate == "remove":
+                removed += 1
+                if not dry_run:
+                    os.remove(m_path)
+                    if os.path.isfile(marker):
+                        os.remove(marker)
+            elif fate == "redeliver":
+                put_back.append(msg_id)
+                if not dry_run:
+                    os.makedirs(os.path.dirname(marker), exist_ok=True)
+                    if not os.path.exists(marker):
+                        open(marker, "wb").close()
+                    written = os.path.getmtime(m_path)
+                    os.utime(marker, (written, written))
+        except OSError:
+            pass
+    return removed, put_back
+
+
+def unmark_read(messages_dir: str, msg_ids: list[str]) -> None:
+    """Takes messages out of read.json, which leaves out a message until it is read. A damaged record stays as it is."""
+    read_json_path = os.path.join(messages_dir, "read.json")
+    if not msg_ids or not os.path.exists(read_json_path):
+        return
+    try:
+        with open(read_json_path, "r", encoding="utf-8") as f:
+            read_data = json.load(f)
+    except (OSError, ValueError):
+        return
+    if isinstance(read_data, dict) and any(msg_id in read_data for msg_id in msg_ids):
+        with open(read_json_path, "w", encoding="utf-8") as f:
+            json.dump({key: value for key, value in read_data.items() if key not in msg_ids}, f)
+
+
+def report_put_back(count: int, dry_run: bool, what: str = "message(s)") -> None:
+    if count:
+        lead = "[DRY-RUN] Would put back" if dry_run else "  - Put back"
+        print(f"{lead} {count} {what} sent before this point but delivered after it, so a resumed session delivers them again.")
 
 
 def purge_messages_after_cut(messages_dir: str, cutoff_ms: int | None, keep_file: str | None = None,
-                             keep_ids: set[str] = frozenset()) -> int:
+                             keep_ids: set[str] = frozenset(), redeliver_ids: set[str] = frozenset(),
+                             dry_run: bool = False) -> int:
     """
-    Removes message files written at or after the cut, and returns how many. read.json only records which messages
-    were read, so it stays, losing the entries of messages that were removed.
+    Settles the message files at the cut (see message_fate), and returns how many were removed. read.json only
+    records which messages were read, so it stays, losing the entries of messages removed or put back.
     """
     if not os.path.isdir(messages_dir) or cutoff_ms is None:
         return 0
-    removed = 0
-    for m_path in files_in(messages_dir, "*.json"):
-        if os.path.basename(m_path) == "read.json":
-            continue
-        if keep_file and os.path.abspath(m_path) == os.path.abspath(keep_file):
-            continue
-        try:
-            if is_discarded_message(m_path, cutoff_ms, keep_ids):
-                os.remove(m_path)
-                removed += 1
-        except OSError:
-            pass
-    prune_orphan_read_json(messages_dir)
+    removed, put_back = settle_message_files(messages_dir, cutoff_ms, keep_ids, redeliver_ids, [keep_file], dry_run)
+    if not dry_run:
+        unmark_read(messages_dir, put_back)
+        prune_orphan_read_json(messages_dir)
+    report_put_back(len(put_back), dry_run)
     return removed
 
 
@@ -2712,7 +2785,10 @@ def execute_rewind(base_dir: str, conv_id: str, target_step: int, dry_run: bool 
         inspect_history_path = os.path.join(src_dir, "history.jsonl")
         inspect_steps_dir = os.path.join(src_dir, "brain", src_cid, ".system_generated", "steps")
 
+        kept_ids = kept_message_ids(cur, target_step - 1)
+        redeliver_ids = discarded_message_ids(cur, target_step - 1)
         if dry_run:
+            purge_messages_after_cut(os.path.join(src_dir, "brain", src_cid, ".system_generated", "messages"), cutoff_ms, keep_ids=kept_ids, redeliver_ids=redeliver_ids, dry_run=True)
             tf_del = count_or_truncate_jsonl(inspect_tf_path, target_step, dry_run=True)
             tc_del = count_or_truncate_jsonl(inspect_tc_path, target_step, dry_run=True)
             cf_del_lines, cf_del_files = count_or_truncate_chunks(inspect_chunks_full, target_step, dry_run=True)
@@ -2749,7 +2825,6 @@ def execute_rewind(base_dir: str, conv_id: str, target_step: int, dry_run: bool 
                 print(f"[DRY-RUN] Summary last_user_input_step_index will be set to: {last_user_input}")
             return
 
-        kept_ids = kept_message_ids(cur, target_step - 1)
 
         # 1. Update conversations/<id>.db
         cur.execute("DELETE FROM steps WHERE idx >= ?", (target_step,))
@@ -2812,7 +2887,7 @@ def execute_rewind(base_dir: str, conv_id: str, target_step: int, dry_run: bool 
             pass
 
     # 7. Remove system messages generated at or after cutoff
-    messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_ids=kept_ids)
+    messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_ids=kept_ids, redeliver_ids=redeliver_ids)
 
     # 8. Prune post-rewind step output artifact directories
     steps_purged, _, _ = sync_or_prune_step_dirs(steps_dir, target_step, dry_run=False)
@@ -3204,7 +3279,10 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
         inspect_history_path = os.path.join(src_dir, "history.jsonl")
         inspect_steps_dir = os.path.join(src_dir, "brain", src_cid, ".system_generated", "steps")
 
+        kept_ids = kept_message_ids(cur, last_result_step)
+        redeliver_ids = discarded_message_ids(cur, last_result_step)
         if dry_run:
+            purge_messages_after_cut(os.path.join(src_dir, "brain", src_cid, ".system_generated", "messages"), cutoff_ms, keep_ids=kept_ids, redeliver_ids=redeliver_ids, dry_run=True)
             tf_del = modify_or_truncate_jsonl(inspect_tf_path, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
             tc_del = modify_or_truncate_jsonl(inspect_tc_path, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
             cf_del_lines, cf_del_files = modify_or_truncate_chunks(inspect_chunks_full, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
@@ -3268,7 +3346,6 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
             print(f"[DRY-RUN] Summary not_fully_idle will be set to: 1")
             return
 
-        kept_ids = kept_message_ids(cur, last_result_step)
 
         # 1. Update conversations/<id>.db
         cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, result_step))
@@ -3316,7 +3393,7 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
             pass
 
     # 7. Remove system messages generated at or after cutoff
-    messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_ids=kept_ids)
+    messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_ids=kept_ids, redeliver_ids=redeliver_ids)
 
     remove_future_subagents(base_dir, conv_id, last_result_step)
 
@@ -3636,11 +3713,12 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
         "read_json_pruned": 0,
         "summary_updated": False,
         "report_changed": False,
+        "messages_put_back": 0,
         "has_database": False,
     }
 
     child_db_path = os.path.join(base_dir, "conversations", f"{child_uuid}.db")
-    child_kept_ids = set()
+    child_kept_ids = child_redeliver_ids = set()
     if os.path.exists(child_db_path):
         result["has_database"] = True
         with open_database(child_db_path) as conn:
@@ -3655,6 +3733,7 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
             child_model_turns = m_row[0] if m_row else 0
 
             child_kept_ids = kept_message_ids(cur, child_step_index)
+            child_redeliver_ids = discarded_message_ids(cur, child_step_index)
             sent_payload = None
             if report_change:
                 row = cur.execute("SELECT step_payload FROM steps WHERE idx = ?", (child_step_index,)).fetchone()
@@ -3700,16 +3779,12 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
 
     child_messages_dir = os.path.join(child_brain_dir, ".system_generated", "messages")
     if os.path.isdir(child_messages_dir) and cutoff_ms is not None:
-        for m_path in files_in(child_messages_dir, "*.json"):
-            if os.path.basename(m_path) == "read.json":
-                continue
-            try:
-                if is_discarded_message(m_path, cutoff_ms, child_kept_ids):
-                    if not dry_run:
-                        os.remove(m_path)
-                    result["messages_purged"] += 1
-            except OSError:
-                pass
+        removed, put_back = settle_message_files(child_messages_dir, cutoff_ms, child_kept_ids, child_redeliver_ids,
+                                                 dry_run=dry_run)
+        result["messages_purged"] = removed
+        result["messages_put_back"] = len(put_back)
+        if not dry_run:
+            unmark_read(child_messages_dir, put_back)
     if not dry_run and os.path.isdir(child_messages_dir):
         result["read_json_pruned"] = prune_orphan_read_json(child_messages_dir)
 
@@ -3970,7 +4045,10 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
         inspect_chunks_comp = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript")
         inspect_history_path = os.path.join(src_dir, "history.jsonl")
 
+        kept_ids = kept_message_ids(cur, target_step)
+        redeliver_ids = discarded_message_ids(cur, target_step)
         if dry_run:
+            purge_messages_after_cut(os.path.join(src_dir, "brain", src_cid, ".system_generated", "messages"), cutoff_ms, keep_ids=kept_ids, redeliver_ids=redeliver_ids, dry_run=True)
             tf_del = rewrite_jsonl(inspect_tf_path, edit_report_lines, dry_run=True)
             tc_del = rewrite_jsonl(inspect_tc_path, edit_report_lines, dry_run=True)
             cf_del_lines, cf_del_files = rewrite_chunks(inspect_chunks_full, edit_report_lines, dry_run=True)
@@ -4045,7 +4123,6 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
                 dry_run=False
             )
 
-        kept_ids = kept_message_ids(cur, target_step)
 
         # 1. Update conversations/<id>.db
         cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, target_step))
@@ -4189,21 +4266,14 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
         except Exception:
             pass
 
-    # 8. Remove post-rewind system messages
+    # 8. Remove post-rewind system messages, and put back those sent before the cut but delivered after it
     messages_removed = 0
     if os.path.isdir(messages_dir) and cutoff_ms is not None:
-        for m_path in files_in(messages_dir, "*.json"):
-            bname = os.path.basename(m_path)
-            if bname in ("read.json", f"{sys_msg_uuid}.json" if subagent_exit == "crash" else ""):
-                continue
-            if matched_msg_file and os.path.abspath(m_path) == os.path.abspath(matched_msg_file):
-                continue
-            try:
-                if is_discarded_message(m_path, cutoff_ms, kept_ids):
-                    os.remove(m_path)
-                    messages_removed += 1
-            except OSError:
-                pass
+        synthesized = os.path.join(messages_dir, f"{sys_msg_uuid}.json") if subagent_exit == "crash" else None
+        messages_removed, put_back = settle_message_files(messages_dir, cutoff_ms, kept_ids, redeliver_ids,
+                                                          [synthesized, matched_msg_file])
+        unmark_read(messages_dir, put_back)
+        report_put_back(len(put_back), dry_run=False)
 
     # Prune orphan keys from parent read.json
     parent_read_pruned = 0
@@ -4267,6 +4337,8 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
             print(f"    * Purged {child_clean_res['step_dirs_purged']} child step output directory(ies).")
         if child_clean_res.get("messages_purged", 0) > 0:
             print(f"    * Purged {child_clean_res['messages_purged']} child post-rewind message(s).")
+        if child_clean_res.get("messages_put_back", 0) > 0:
+            print(f"    * Put back {child_clean_res['messages_put_back']} child message(s) sent before the cut but delivered after it.")
         if child_clean_res.get("read_json_pruned", 0) > 0:
             print(f"    * Pruned {child_clean_res['read_json_pruned']} orphan key(s) from child read.json.")
         if child_clean_res.get("summary_updated"):
@@ -4582,7 +4654,10 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
                 task_exit_code=task_exit_code
             )
 
+            kept_ids = kept_message_ids(cur, cutoff_step)
+            redeliver_ids = discarded_message_ids(cur, cutoff_step)
             if dry_run:
+                purge_messages_after_cut(os.path.join(source_base_dir or base_dir, "brain", src_cid, ".system_generated", "messages"), cutoff_ms, keep_ids=kept_ids, redeliver_ids=redeliver_ids, dry_run=True)
                 if source_conv_id:
                     print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
                 else:
@@ -4603,7 +4678,6 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
                     print_standout_box(discrepancy_lines, border_char="!", file=sys.stderr)
                 return task_id
 
-            kept_ids = kept_message_ids(cur, cutoff_step)
             if count > 0:
                 cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, result_step))
                 if render_change:
@@ -4655,7 +4729,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
                 except OSError:
                     pass
 
-            messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_ids=kept_ids)
+            messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_ids=kept_ids, redeliver_ids=redeliver_ids)
             remove_future_subagents(base_dir, conv_id, cutoff_step)
 
             st_purged, _, _ = sync_or_prune_step_dirs(steps_dir, cutoff_step, modify_step=result_step, old_str=old_str, new_str=new_str,
@@ -4890,7 +4964,10 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
                 task_exit_code=task_exit_code
             )
 
+            kept_ids = kept_message_ids(cur, cutoff_step)
+            redeliver_ids = discarded_message_ids(cur, cutoff_step)
             if dry_run:
+                purge_messages_after_cut(os.path.join(source_base_dir or base_dir, "brain", src_cid, ".system_generated", "messages"), cutoff_ms, keep_ids=kept_ids, redeliver_ids=redeliver_ids, dry_run=True)
                 if source_conv_id:
                     print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
                 else:
@@ -4910,7 +4987,6 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
                     print_standout_box(discrepancy_lines, border_char="!", file=sys.stderr)
                 return task_id
 
-            kept_ids = kept_message_ids(cur, cutoff_step)
             if changes_text:
                 cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, target_step))
             cur.execute("DELETE FROM steps WHERE idx > ?", (cutoff_step,))
@@ -4991,7 +5067,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
                 except OSError:
                     pass
 
-            messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_file=matched_msg_file, keep_ids=kept_ids)
+            messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_file=matched_msg_file, keep_ids=kept_ids, redeliver_ids=redeliver_ids)
             remove_future_subagents(base_dir, conv_id, cutoff_step)
 
             # Passing modify_step keeps the selected step's own folder, which is otherwise treated as discarded
@@ -5432,9 +5508,9 @@ def execute_kickstart_cleanup(
     # 7. Remove the notices' message files, and their entries in read.json
     target_messages = os.path.join(base_dir, "brain", conv_id, ".system_generated", "messages")
     for msg_id in notice_ids:
-        message_file = os.path.join(target_messages, f"{msg_id}.json")
-        if os.path.exists(message_file):
-            os.remove(message_file)
+        for leftover in (os.path.join(target_messages, f"{msg_id}.json"), undelivered_marker(target_messages, msg_id)):
+            if os.path.isfile(leftover):
+                os.remove(leftover)
     if notice_ids and os.path.isdir(target_messages):
         prune_orphan_read_json(target_messages)
 

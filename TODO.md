@@ -5,16 +5,12 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Open
 
+- [ ] Check end to end on a copy of a real session that agy delivers a message put back by a rewind: run agy under a
+  separate `HOME`, rewind into the gap between a message being sent and delivered, resume, and see it arrive. The
+  marker format below comes from real sessions, but no resumed agy has been seen to act on a marker written back.
+
 
 ## Needs your decision
-
-- [ ] A message sent before the cut but delivered as a step after it is lost to the rewound agent, although at the cut
-  it was waiting to be delivered. Decided: redeliver it, after checking how agy delivers. agy 1.5's own code (read from
-  the names in its binary, not run) keeps delivery apart from `read.json`: an `undelivered` folder holds a marker for
-  each message not yet delivered, delivering removes it, and an agent with undelivered messages can wake by itself
-  (`hasWakeableUndeliveredMessages`). So redelivery means writing the message's marker back, not editing `read.json`.
-  This tool never touches that folder, so a rewind can also leave markers of messages it removed. Needed first: where
-  the folder is and what a marker looks like, from a real session.
 
 ## Won't do
 
@@ -23,6 +19,12 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] A message sent before the cut but delivered by a step after it was lost to the rewound agent, although it was
+  waiting at the cut. Real sessions keep a waiting message's marker, an empty file named by its ID, in
+  `messages/undelivered`, and leave it out of `read.json`. Such a message now keeps its file, gets its marker back,
+  and loses its read mark, in every engine, forks and a subagent's own folder; a dry run says how many. Only messages
+  a discarded step is known to have delivered go back, so none is delivered twice. A removed message now loses its
+  marker too, which the tool used to leave behind.
 - [x] The engines, the cleanup and the TUI loader closed their databases only on the paths they expected, so when a
   called function failed, such as on a damaged transcript or a replacement file that is not text, a database stayed
   open until garbage collection. Every connection is now opened with a context manager, and `--cleanup` reports such

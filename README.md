@@ -154,7 +154,7 @@ Resume with:
 agy --conversation <conversation_id>
 ```
 
-A resumed session does not continue by itself, even after a rewind that sets its status to running. Antigravity resets the status and waits, so the model only continues once it receives a prompt (tested with agy 1.5.2). That prompt becomes a new step, which is followed by a system message.
+A message from a subagent or background task that was sent before the cut but delivered after it is put back, so a resumed session delivers it again, as it would have in the original session. A resumed session does not continue by itself, even after a rewind that sets its status to running. Antigravity resets the status and waits, so the model only continues once it receives a prompt (tested with agy 1.5.2). That prompt becomes a new step, which is followed by a system message.
 
 To avoid the prompt affecting the result, `src/rewinding/interceptor.py` is a mitmproxy addon that removes a chosen token from outgoing requests. The token is `__AGY_KICKSTART__` unless the `AGY_KICKSTART_TOKEN` environment variable sets another, and the proxy also removes the token saved in `~/.kickstart_token`. Send a prompt that is exactly a token and nothing else, and clean up afterwards with the command below. It looks for the same tokens, or only for the one named with `--kickstart-token`:
 ```bash
