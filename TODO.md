@@ -5,6 +5,8 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Open
 
+- [ ] A per-task `--task-output` value for a task this command does not affect, such as a typo, is ignored without a
+  word. Low priority: the command still refuses while a real task is left undecided.
 - [ ] Check end to end on a copy of a real session that agy delivers a message put back by a rewind: run agy under a
   separate `HOME`, rewind into the gap between a message being sent and delivered, resume, and see it arrive. The
   marker format below comes from real sessions, but no resumed agy has been seen to act on a marker written back.
@@ -19,6 +21,10 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] Every change deleted `presence/<id>.lock` and edited the session even while agy had it open, so agy could
+  overwrite the change or carry on from a state it never wrote. agy holds that file with `flock` while a session is
+  open, so a change, a change to a subagent and an `--out-dir` copy now refuse while the lock is held. Reading, dry
+  runs and forks still work, and a stale lock file goes as before.
 - [x] A value of `--task-output`, `--error-output` or `--replace-web-content` naming a file that cannot be read as text,
   such as a binary log, was used as literal text, so the task logs held the file's path, with no message. Such a file
   is now refused with an error before anything changes.

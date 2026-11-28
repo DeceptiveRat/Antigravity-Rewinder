@@ -10,6 +10,7 @@ Synchronized with the ACTF pipeline (cli.py) to parse and list all event types
 
 import argparse
 import contextlib
+import fcntl
 import glob
 import io
 import json
@@ -66,6 +67,36 @@ else:
 
 DEFAULT_OUTPUT_DIR = os.path.join(REPO_ROOT, "output")
 CLI_PATH = os.path.join(SRC_DIR, "cli.py")
+
+
+class SessionInUse(ValueError):
+    """agy has the conversation open, so changing it now could be overwritten."""
+
+    def __init__(self, conv_id: str):
+        super().__init__(f"agy has conversation {conv_id} open: its presence lock is held. Close it in agy first, "
+                         "or the change could be overwritten. Nothing was changed.")
+
+
+def refuse_if_open(base_dir: str, conv_id: str) -> None:
+    """
+    agy holds presence/<conversation>.lock with flock while a session is open. Taking the same lock, without waiting,
+    tells a running session from a lock file left behind. A lock that cannot be checked counts as held.
+    """
+    lock_path = os.path.join(base_dir, "presence", f"{conv_id}.lock")
+    if not os.path.exists(lock_path):
+        return
+    try:
+        fd = os.open(lock_path, os.O_RDONLY)
+    except OSError:
+        raise SessionInUse(conv_id)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise SessionInUse(conv_id)
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def files_in(folder: str, pattern: str) -> list[str]:
@@ -2735,6 +2766,8 @@ def detect_step_info(base_dir: str, conv_id: str, step_idx: int,
 
 def execute_rewind(base_dir: str, conv_id: str, target_step: int, dry_run: bool = False, source_base_dir: str = None, arm_running: bool = False, source_conv_id: str = None):
     """Rewinds conversation state: truncates DB, transcripts, chunks, and history."""
+    if not dry_run:
+        refuse_if_open(base_dir, conv_id)
     src_cid = source_conv_id or conv_id
     conv_db_path = os.path.join(base_dir, "conversations", f"{conv_id}.db")
     summary_db_path = os.path.join(base_dir, "conversation_summaries.db")
@@ -3017,6 +3050,8 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
     updates / prunes content.md and output.txt, truncates downstream steps (> target_step + 1),
     and arms conversation state.
     """
+    if not dry_run:
+        refuse_if_open(base_dir, conv_id)
     result_step = target_step + 1
     src_cid = source_conv_id or conv_id
     conv_db_path = os.path.join(base_dir, "conversations", f"{conv_id}.db")
@@ -3871,6 +3906,8 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
     marks subagent status in .system_generated/subagents/<child_uuid>.json and conversation_summaries.db,
     truncates downstream steps, and arms conversation state for resumption.
     """
+    if not dry_run:
+        refuse_if_open(base_dir, conv_id)
     check_replacement_pair(target_step, replace_old, replace_new)
     src_cid = source_conv_id or conv_id
     conv_db_path = os.path.join(base_dir, "conversations", f"{conv_id}.db")
@@ -4129,6 +4166,8 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
             return
 
         # Update the child first, so that a failure there leaves the parent as it was
+        if sender_uuid:
+            refuse_if_open(base_dir, sender_uuid)
         child_clean_res = {}
         if sender_uuid and child_step_index is not None:
             child_clean_res = truncate_child_subagent(
@@ -4478,6 +4517,8 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
     or an asynchronous background task notification (SYSTEM_MESSAGE, step_type = 101).
     Synchronizes SQLite steps, transcripts, chunk logs, message files, and tasks/task-*.log.
     """
+    if not dry_run:
+        refuse_if_open(base_dir, conv_id)
     check_replacement_pair(target_step + 1 if category == "tool_call_task" else target_step, replace_old, replace_new)
     src_cid = source_conv_id or conv_id
     conv_db_path = os.path.join(base_dir, "conversations", f"{conv_id}.db")
@@ -5375,6 +5416,8 @@ def execute_kickstart_cleanup(
     deletes them from SQLite steps table, decrements subsequent step indices, updates conversation_summaries.db
     and transcripts.
     """
+    if not dry_run:
+        refuse_if_open(base_dir, conv_id)
     tokens = [token] if token is not None else kickstart_tokens()
     inspect_dir = source_base_dir if (dry_run and source_base_dir) else base_dir
     conv_db_path = os.path.join(inspect_dir, "conversations", f"{conv_id}.db")
@@ -6122,6 +6165,17 @@ def refuse_overlapping_out_dir(raw_source: str, raw_dest: str) -> None:
         sys.exit(1)
 
 
+def refuse_if_open_or_exit(base_dir: str, conv_id: str, dry_run: bool) -> None:
+    """A copy taken while agy writes the session can mix states, so --out-dir also waits for the session to close."""
+    if dry_run:
+        return
+    try:
+        refuse_if_open(base_dir, conv_id)
+    except SessionInUse as exc:
+        print_standout_box([f"Error: {exc}"], border_char="!", file=sys.stderr)
+        sys.exit(1)
+
+
 class ArgumentParser(argparse.ArgumentParser):
     """argparse takes a value such as "--verbose" for an option. The error then says how to write it as a value."""
 
@@ -6345,6 +6399,7 @@ def main():
         raw_dest = os.path.abspath(os.path.expanduser(args.out_dir)) if args.out_dir else raw_source
         if args.out_dir:
             refuse_overlapping_out_dir(raw_source, raw_dest)
+            refuse_if_open_or_exit(base_dir, conv_id, args.dry_run)
 
         if raw_dest != raw_source:
             if args.dry_run:
@@ -6390,6 +6445,7 @@ def main():
                 sys.exit(1)
             if args.out_dir:
                 refuse_overlapping_out_dir(raw_source, raw_dest)
+                refuse_if_open_or_exit(base_dir, conv_id, args.dry_run)
 
             # Step validation: verify step exists and belongs to either prompt or an intervenable tool call
             try:

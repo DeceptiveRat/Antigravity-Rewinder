@@ -41,7 +41,7 @@ pip install pytest hypothesis
 
 ## Basic Usage
 
-Rewinds and interventions change the session in place and cannot be undone, unless you use `--fork` or `--out-dir`. Add `--dry-run` to any command to preview it without writing anything.
+Rewinds and interventions change the session in place and cannot be undone, unless you use `--fork` or `--out-dir`. A change is refused while agy has the session open; close it in agy first. Add `--dry-run` to any command to preview it without writing anything.
 
 `--task-output`, `--error-output` and `--replace-web-content` take text or a file: a value that names an existing file stands for the file's contents, and the command says which file it read. Other text options, such as `--replace-text`, are always used as written; use `--replace-file` to read a replacement from a file.
 
