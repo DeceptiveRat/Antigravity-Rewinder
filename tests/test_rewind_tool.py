@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import shutil
@@ -25,6 +26,17 @@ count_or_truncate_chunks = rewind_mod.count_or_truncate_chunks
 count_or_filter_history = rewind_mod.count_or_filter_history
 execute_rewind = rewind_mod.execute_rewind
 sync_pipeline = rewind_mod.sync_pipeline
+
+
+@contextlib.contextmanager
+def open_db(path):
+    """Commits on success and always closes, which a plain "with sqlite3.connect" does not do."""
+    conn = sqlite3.connect(path)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 @pytest.fixture
@@ -253,7 +265,7 @@ def test_get_conversation_info_and_multiple_listing(mock_rewind_env, capsys):
 
     # 1. Conv 1 has summary in conversation_summaries.db (mock-raw-summary)
     # Let's update conversation_summaries to have a title
-    with sqlite3.connect(str(mock_rewind_env["sum_db"])) as conn:
+    with open_db(str(mock_rewind_env["sum_db"])) as conn:
         conn.execute("UPDATE conversation_summaries SET title = 'Math Calculations' WHERE conversation_id = ?", (conv_id,))
 
     count, summary = get_conversation_info(base_dir, conv_id)
@@ -263,7 +275,7 @@ def test_get_conversation_info_and_multiple_listing(mock_rewind_env, capsys):
     # 2. Add second conversation with NO summary, but has prompt in transcript
     conv2_id = "test-conv-fallback-prompt"
     conv2_db = Path(base_dir) / "conversations" / f"{conv2_id}.db"
-    with sqlite3.connect(str(conv2_db)) as conn:
+    with open_db(str(conv2_db)) as conn:
         conn.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER)")
         conn.execute("INSERT INTO steps VALUES (0, 14)")
     
@@ -279,7 +291,7 @@ def test_get_conversation_info_and_multiple_listing(mock_rewind_env, capsys):
     # 3. Add third conversation with NO prompt, but has slash command in history.jsonl
     conv3_id = "test-conv-fallback-slash"
     conv3_db = Path(base_dir) / "conversations" / f"{conv3_id}.db"
-    with sqlite3.connect(str(conv3_db)) as conn:
+    with open_db(str(conv3_db)) as conn:
         conn.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER)")
     with open(mock_rewind_env["hist_path"], "a", encoding="utf-8") as f:
         f.write(json.dumps({"conversationId": conv3_id, "display": "/exit", "type": "slash_command"}) + "\n")
@@ -291,7 +303,7 @@ def test_get_conversation_info_and_multiple_listing(mock_rewind_env, capsys):
     # 4. Add fourth conversation with NOTHING
     conv4_id = "test-conv-empty"
     conv4_db = Path(base_dir) / "conversations" / f"{conv4_id}.db"
-    with sqlite3.connect(str(conv4_db)) as conn:
+    with open_db(str(conv4_db)) as conn:
         conn.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER)")
 
     count4, summary4 = get_conversation_info(base_dir, conv4_id)
@@ -650,14 +662,14 @@ def test_execute_rewind_real_sample_dataset(tmp_path):
 
     # Verify initial state has 8 steps
     db_path = os.path.join(base_dir, "conversations", f"{conv_id}.db")
-    with sqlite3.connect(db_path) as conn:
+    with open_db(db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM steps").fetchone()[0] == 8
 
     # Rewind to step 2
     execute_rewind(base_dir, conv_id, target_step=2, dry_run=False)
 
     # Verify DB has 2 steps remaining
-    with sqlite3.connect(db_path) as conn:
+    with open_db(db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM steps").fetchone()[0] == 2
         assert [r[0] for r in conn.execute("SELECT idx FROM steps ORDER BY idx").fetchall()] == [0, 1]
 
