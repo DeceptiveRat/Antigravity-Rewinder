@@ -149,3 +149,31 @@ def test_a_file_that_is_not_text_is_refused_before_anything_changes(base_dir, tm
     assert exit_info.value.code == 1
     assert capsys.readouterr().err == error_box(f"{option}: the file {binary} cannot be read as text. Nothing was changed.")
     assert snapshot(base_dir) == before
+
+
+@pytest.mark.parametrize("named, used", [
+    pytest.param(["task-9=typed"], {"task-2": "", "task-4": ""}, id="a-task-the-session-does-not-have"),
+    pytest.param(["task-2=typed", "task-7=x", "3=y"], {"task-2": "typed", "task-4": ""}, id="among-real-ones"),
+])
+def test_a_value_for_a_task_this_change_does_not_affect_is_noted(base_dir, monkeypatch, capsys, named, used):
+    """Such a value, often a typo, was ignored without a word."""
+    add_task_logs(base_dir)
+    args = ["16", "--task-output", ""]
+    for value in named:
+        args += ["--task-output", value]
+
+    run_cli(monkeypatch, base_dir, *args)
+
+    unused = sorted(f"task-{v.split('=')[0].removeprefix('task-')}" for v in named if v.split("=")[0].removeprefix("task-") not in ("2", "4"))
+    assert capsys.readouterr().err == "".join(
+        f"[Note] --task-output {task}: this change does not write that task's log, so the value was not used.\n" for task in unused)
+    assert task_logs(base_dir, CONV) == used
+
+
+def test_values_for_affected_tasks_get_no_note(base_dir, monkeypatch, capsys):
+    add_task_logs(base_dir)
+
+    run_cli(monkeypatch, base_dir, "16", "--task-output", "task-2=a", "--task-output", "task-4=b")
+
+    assert capsys.readouterr().err == ""
+    assert task_logs(base_dir, CONV) == {"task-2": "a", "task-4": "b"}

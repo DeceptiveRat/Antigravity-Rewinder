@@ -6504,6 +6504,12 @@ def main():
                 sys.exit(1)
 
             downstream_tasks = find_future_task_logs(base_dir, conv_id, target_step, category, args.simulate_error)
+            # Outside task steps, only the logs of these tasks are written, so a value for any other is not used
+            if category not in TASK_INTERVENTION_CATEGORIES:
+                affected = {task for task, _, _ in downstream_tasks}
+                for task in sorted({task for task, _ in task_output_items(args.task_output) if task} - affected):
+                    print(f"[Note] --task-output {task}: this change does not write that task's log, so the value was not used.",
+                          file=sys.stderr)
 
             if category in ("prompt", "model_response"):
                 if has_replace_opts or has_error_opt or has_web_opt or has_inquiry_opts or has_subagent_opts or has_task_intervene_opts:
