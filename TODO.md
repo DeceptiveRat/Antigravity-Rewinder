@@ -5,15 +5,16 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Open
 
-- [ ] Message files of discarded steps are removed by time: anything written up to a second before the first discarded
-  step goes, so a report or notification that stays, written just before the cut, loses its message file. Fix: remove
-  the files of the discarded steps by their message IDs, and by time only what was written after the cut.
 
 ## Needs your decision
 
 - [ ] `--replace-text` and `--replace-file` on a subagent report change what the parent received, but not the
   subagent's own record of sending it, which `--replace-old/--replace-new` now changes. Should they change it too?
   It changes what a resumed subagent remembers saying, so I left it as it was.
+- [ ] A message sent before the cut but delivered as a step after it has its file removed only if it was written within
+  a second of the cut; an older one keeps its file, still marked as read in `read.json`. Either way the rewound agent
+  never receives it, although at the cut it was waiting to be delivered. Should such a message be kept and marked
+  unread, so a resumed session delivers it again? That changes what the agent sees after a rewind.
 
 ## Won't do
 
@@ -22,6 +23,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] Message files were removed by time with a second of slack before the cut, so a report or notification that stays
+  lost its file when it was written just before the cut, as happens when a reply follows it at once. A file that a
+  kept step names by its message ID now always stays, in the session and in a subagent's own folder.
 - [x] A rewind removed the `history.jsonl` entries written up to a second before the first discarded step, which is
   meant for a discarded prompt's entry, so rewinding before a response also removed the entry of the prompt that
   stays. The second now counts only from the first discarded prompt. The five copies of the code that read where the

@@ -1135,7 +1135,25 @@ def prune_orphan_read_json(messages_dir: str) -> int:
     return 0
 
 
-def purge_messages_after_cut(messages_dir: str, cutoff_ms: int | None, keep_file: str | None = None) -> int:
+def kept_message_ids(cur: sqlite3.Cursor, last_kept_step: int) -> set[str]:
+    """The message IDs that kept steps name. Their message files belong to steps that stay, whenever they were written."""
+    ids = set()
+    for (payload,) in cur.execute("SELECT step_payload FROM steps WHERE step_type = 101 AND idx <= ?", (last_kept_step,)).fetchall():
+        msg_id = extract_subagent_msg_info(payload or b"")[0]
+        if msg_id:
+            ids.add(msg_id)
+    return ids
+
+
+def is_discarded_message(path: str, cutoff_ms: int, keep_ids: set[str]) -> bool:
+    """A message file goes if it was written at or after a second before the cut, unless a kept step names it."""
+    if os.path.splitext(os.path.basename(path))[0] in keep_ids:
+        return False
+    return os.path.getmtime(path) * 1000 >= (cutoff_ms - 1000)
+
+
+def purge_messages_after_cut(messages_dir: str, cutoff_ms: int | None, keep_file: str | None = None,
+                             keep_ids: set[str] = frozenset()) -> int:
     """
     Removes message files written at or after the cut, and returns how many. read.json only records which messages
     were read, so it stays, losing the entries of messages that were removed.
@@ -1149,7 +1167,7 @@ def purge_messages_after_cut(messages_dir: str, cutoff_ms: int | None, keep_file
         if keep_file and os.path.abspath(m_path) == os.path.abspath(keep_file):
             continue
         try:
-            if os.path.getmtime(m_path) * 1000 >= (cutoff_ms - 1000):
+            if is_discarded_message(m_path, cutoff_ms, keep_ids):
                 os.remove(m_path)
                 removed += 1
         except OSError:
@@ -2721,6 +2739,8 @@ def execute_rewind(base_dir: str, conv_id: str, target_step: int, dry_run: bool 
         conn.close()
         return
 
+    kept_ids = kept_message_ids(cur, target_step - 1)
+
     # 1. Update conversations/<id>.db
     cur.execute("DELETE FROM steps WHERE idx >= ?", (target_step,))
     cur.execute("DELETE FROM gen_metadata WHERE idx >= ?", (remaining_model_turns,))
@@ -2787,7 +2807,7 @@ def execute_rewind(base_dir: str, conv_id: str, target_step: int, dry_run: bool 
             pass
 
     # 7. Remove system messages generated at or after cutoff
-    messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms)
+    messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_ids=kept_ids)
 
     # 8. Prune post-rewind step output artifact directories
     steps_purged, _, _ = sync_or_prune_step_dirs(steps_dir, target_step, dry_run=False)
@@ -3254,6 +3274,8 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
         conn.close()
         return
 
+    kept_ids = kept_message_ids(cur, last_result_step)
+
     # 1. Update conversations/<id>.db
     cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, result_step))
     if render_change:
@@ -3305,7 +3327,7 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
             pass
 
     # 7. Remove system messages generated at or after cutoff
-    messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms)
+    messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_ids=kept_ids)
 
     remove_future_subagents(base_dir, conv_id, last_result_step)
 
@@ -3629,6 +3651,7 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
     }
 
     child_db_path = os.path.join(base_dir, "conversations", f"{child_uuid}.db")
+    child_kept_ids = set()
     if os.path.exists(child_db_path):
         result["has_database"] = True
         with open_database(child_db_path) as conn:
@@ -3642,6 +3665,7 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
             ).fetchone()
             child_model_turns = m_row[0] if m_row else 0
 
+            child_kept_ids = kept_message_ids(cur, child_step_index)
             sent_payload = None
             if report_change:
                 row = cur.execute("SELECT step_payload FROM steps WHERE idx = ?", (child_step_index,)).fetchone()
@@ -3692,7 +3716,7 @@ def truncate_child_subagent(base_dir: str, child_uuid: str, child_step_index: in
             if os.path.basename(m_path) == "read.json":
                 continue
             try:
-                if os.path.getmtime(m_path) * 1000 >= (cutoff_ms - 1000):
+                if is_discarded_message(m_path, cutoff_ms, child_kept_ids):
                     if not dry_run:
                         os.remove(m_path)
                     result["messages_purged"] += 1
@@ -4058,6 +4082,8 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
             dry_run=False
         )
 
+    kept_ids = kept_message_ids(cur, target_step)
+
     # 1. Update conversations/<id>.db
     cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, target_step))
     cur.execute("DELETE FROM steps WHERE idx > ?", (target_step,))
@@ -4215,7 +4241,7 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
             if matched_msg_file and os.path.abspath(m_path) == os.path.abspath(matched_msg_file):
                 continue
             try:
-                if os.path.getmtime(m_path) * 1000 >= (cutoff_ms - 1000):
+                if is_discarded_message(m_path, cutoff_ms, kept_ids):
                     os.remove(m_path)
                     messages_removed += 1
             except OSError:
@@ -4619,6 +4645,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
                 print_standout_box(discrepancy_lines, border_char="!", file=sys.stderr)
             return task_id
 
+        kept_ids = kept_message_ids(cur, cutoff_step)
         if count > 0:
             cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, result_step))
             if render_change:
@@ -4673,7 +4700,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
             except OSError:
                 pass
 
-        messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms)
+        messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_ids=kept_ids)
         remove_future_subagents(base_dir, conv_id, cutoff_step)
 
         st_purged, _, _ = sync_or_prune_step_dirs(steps_dir, cutoff_step, modify_step=result_step, old_str=old_str, new_str=new_str,
@@ -4930,6 +4957,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
                 print_standout_box(discrepancy_lines, border_char="!", file=sys.stderr)
             return task_id
 
+        kept_ids = kept_message_ids(cur, cutoff_step)
         if changes_text:
             cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, target_step))
         cur.execute("DELETE FROM steps WHERE idx > ?", (cutoff_step,))
@@ -5013,7 +5041,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
             except OSError:
                 pass
 
-        messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_file=matched_msg_file)
+        messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_file=matched_msg_file, keep_ids=kept_ids)
         remove_future_subagents(base_dir, conv_id, cutoff_step)
 
         # Passing modify_step keeps the selected step's own folder, which is otherwise treated as discarded
