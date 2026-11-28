@@ -20,8 +20,6 @@ Done items stay on the list, ticked, with the commit that fixed them described i
   existing file, so literal text can be replaced by a file's contents with no sign of it. Fix: say when a file was read.
 - [ ] Stale text: the `--list` and search hints print `python rewind_tool.py <step>`, a script that does not exist,
   and the `interceptor.py` docstring calls "Stop doing everything and standby" the default token.
-- [ ] Only two test files block network connections. Fix: a shared blocker in `tests/conftest.py`, so every test
-  fails if anything opens a connection.
 
 ## Needs your decision
 
@@ -31,3 +29,6 @@ Done items stay on the list, ticked, with the commit that fixed them described i
   stays as written.
 
 ## Done
+
+- [x] Only two test files blocked network connections. `tests/conftest.py` now refuses connections, datagrams and name
+  lookups in every test, with an error that a broad `except Exception` cannot hide.
