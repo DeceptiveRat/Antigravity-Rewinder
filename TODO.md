@@ -5,17 +5,16 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Open
 
-- [ ] Proposal, not started: the four engines and the cleanup open the conversation database and close it on their
-  normal paths only, so when a called function raises, such as for an invalid `--choice`, the handle stays open until
-  garbage collection, which the test suite reports as ResourceWarnings. Fix: open each with a context manager. Every
-  engine body would be re-indented, so it is a large change to review.
 
 ## Needs your decision
 
-- [ ] A message sent before the cut but delivered as a step after it has its file removed only if it was written within
-  a second of the cut; an older one keeps its file, still marked as read in `read.json`. Either way the rewound agent
-  never receives it, although at the cut it was waiting to be delivered. Should such a message be kept and marked
-  unread, so a resumed session delivers it again? That changes what the agent sees after a rewind.
+- [ ] A message sent before the cut but delivered as a step after it is lost to the rewound agent, although at the cut
+  it was waiting to be delivered. Decided: redeliver it, after checking how agy delivers. agy 1.5's own code (read from
+  the names in its binary, not run) keeps delivery apart from `read.json`: an `undelivered` folder holds a marker for
+  each message not yet delivered, delivering removes it, and an agent with undelivered messages can wake by itself
+  (`hasWakeableUndeliveredMessages`). So redelivery means writing the message's marker back, not editing `read.json`.
+  This tool never touches that folder, so a rewind can also leave markers of messages it removed. Needed first: where
+  the folder is and what a marker looks like, from a real session.
 
 ## Won't do
 
@@ -24,6 +23,11 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] The engines, the cleanup and the TUI loader closed their databases only on the paths they expected, so when a
+  called function failed, such as on a damaged transcript or a replacement file that is not text, a database stayed
+  open until garbage collection. Every connection is now opened with a context manager, and `--cleanup` reports such
+  failures in the same error box as the other commands instead of a traceback. The engines' bodies moved one indent
+  in, so `git diff -w` shows the real change.
 - [x] `--replace-text` and `--replace-file` on a subagent report changed what the parent received, but not the
   subagent's own record of sending it. Decided: they change it too, like `--replace-old/--replace-new`, without the
   parent's exit notice. An edit that leaves the report's text as it was leaves the record alone.

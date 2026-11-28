@@ -10,7 +10,6 @@ import io
 import json
 import os
 import re
-import sqlite3
 import sys
 import textwrap
 from typing import Any
@@ -140,12 +139,11 @@ class SessionDataLoader:
         # 1. Summary DB
         if os.path.exists(summary_db_path):
             try:
-                s_conn = sqlite3.connect(summary_db_path)
-                row = s_conn.execute(
-                    "SELECT title, status, step_count, last_user_input_step_index FROM conversation_summaries WHERE conversation_id = ?",
-                    (self.conv_id,)
-                ).fetchone()
-                s_conn.close()
+                with rewind_mod.open_database(summary_db_path) as s_conn:
+                    row = s_conn.execute(
+                        "SELECT title, status, step_count, last_user_input_step_index FROM conversation_summaries WHERE conversation_id = ?",
+                        (self.conv_id,)
+                    ).fetchone()
                 if row:
                     self.title = row[0] or ""
                     self.status = row[1] or "IDLE"
@@ -177,10 +175,8 @@ class SessionDataLoader:
         db_steps: list[tuple[int, int]] = []
         if os.path.exists(conv_db_path):
             try:
-                c_conn = sqlite3.connect(conv_db_path)
-                cur = c_conn.cursor()
-                db_steps = cur.execute("SELECT idx, step_type FROM steps ORDER BY idx ASC").fetchall()
-                c_conn.close()
+                with rewind_mod.open_database(conv_db_path) as c_conn:
+                    db_steps = c_conn.execute("SELECT idx, step_type FROM steps ORDER BY idx ASC").fetchall()
             except Exception:
                 pass
 

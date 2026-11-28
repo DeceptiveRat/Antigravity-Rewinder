@@ -3,20 +3,19 @@
 against one with a time stopped the command with a TypeError, and one with no step count showed "None steps".
 """
 
-import sqlite3
 import sys
 
 import pytest
 
 from rewinding.Antigravity_Rewind import main
-from test_forks import CONV, base_dir  # noqa: F401 (base_dir is a fixture)
+from test_forks import base_dir, CONV, open_db  # noqa: F401 (base_dir is a fixture)
 
 OTHER = "33333333-3333-3333-3333-333333333333"
 THIRD = "44444444-4444-4444-4444-444444444444"
 
 
 def add_root(base, conv_id: str, title: str, changed: str | None, steps: int | None) -> None:
-    with sqlite3.connect(base / "conversation_summaries.db") as conn:
+    with open_db(base / "conversation_summaries.db") as conn:
         conn.execute("INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, step_count) VALUES (?, ?, ?, ?)",
                      (conv_id, title, changed, steps or 0))
         if steps is None:

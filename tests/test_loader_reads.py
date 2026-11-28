@@ -7,14 +7,13 @@ as it is on its own.
 
 import builtins
 import json
-import sqlite3
 from pathlib import Path
 
 import pytest
 
 from rewinding.Antigravity_Rewind import detect_step_info
 from rewinding.tui import SessionDataLoader
-from test_forks import CONV, base_dir  # noqa: F401 (a fixture)
+from test_forks import base_dir, CONV, open_db  # noqa: F401 (a fixture)
 
 
 def logs(base: Path) -> Path:
@@ -30,7 +29,7 @@ def loaded_categories(base: Path) -> list[tuple]:
 
 
 def all_steps(base: Path) -> list[int]:
-    with sqlite3.connect(base / "conversations" / f"{CONV}.db") as conn:
+    with open_db(base / "conversations" / f"{CONV}.db") as conn:
         return [row[0] for row in conn.execute("SELECT idx FROM steps ORDER BY idx")]
 
 
@@ -61,7 +60,7 @@ def test_loading_classifies_every_step_as_it_is_on_its_own(base_dir, layout):
 
 def make_long_session(base: Path, count: int) -> None:
     """Replaces the fixture's steps with count tool calls and results, which are the steps the transcript decides."""
-    with sqlite3.connect(base / "conversations" / f"{CONV}.db") as conn:
+    with open_db(base / "conversations" / f"{CONV}.db") as conn:
         conn.execute("DELETE FROM steps")
         conn.executemany("INSERT INTO steps VALUES (?, ?, 3, ?)", [(i, 15 if i % 2 else 132, b"x") for i in range(count)])
     records = [{"step_index": i, "type": "PLANNER_RESPONSE", "source": "MODEL", "tool_calls": [{"name": "view_file", "args": {}}]}

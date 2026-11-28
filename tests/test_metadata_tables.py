@@ -4,11 +4,10 @@ the other changes deleted from both tables unconditionally, so on such a databas
 while the task change went through.
 """
 
-import sqlite3
 
 import pytest
 
-from test_forks import CHILD, CONV, base_dir, run_cli  # noqa: F401 (base_dir is a fixture)
+from test_forks import base_dir, CHILD, CONV, open_db, run_cli  # noqa: F401 (base_dir is a fixture)
 
 COMMANDS = [
     pytest.param(["16"], 16, id="rewind"),
@@ -22,13 +21,13 @@ COMMANDS = [
 
 def drop_tables(base, names: list[str]) -> None:
     for conv_id in (CONV, CHILD):
-        with sqlite3.connect(base / "conversations" / f"{conv_id}.db") as conn:
+        with open_db(base / "conversations" / f"{conv_id}.db") as conn:
             for name in names:
                 conn.execute(f"DROP TABLE {name}")
 
 
 def steps_left(base, conv_id: str = CONV) -> int:
-    with sqlite3.connect(base / "conversations" / f"{conv_id}.db") as conn:
+    with open_db(base / "conversations" / f"{conv_id}.db") as conn:
         return conn.execute("SELECT COUNT(*) FROM steps").fetchone()[0]
 
 
@@ -48,6 +47,6 @@ def test_a_table_that_exists_still_shrinks_to_the_remaining_model_steps(base_dir
 
     run_cli(monkeypatch, base_dir, *args)
 
-    with sqlite3.connect(base_dir / "conversations" / f"{CONV}.db") as conn:
+    with open_db(base_dir / "conversations" / f"{CONV}.db") as conn:
         turns = conn.execute("SELECT COUNT(*) FROM steps WHERE step_type = 15").fetchone()[0]
         assert [row[0] for row in conn.execute("SELECT idx FROM gen_metadata ORDER BY idx")] == list(range(turns))

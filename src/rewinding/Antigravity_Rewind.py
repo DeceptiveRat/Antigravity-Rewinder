@@ -2661,140 +2661,135 @@ def execute_rewind(base_dir: str, conv_id: str, target_step: int, dry_run: bool 
     if dry_run and source_base_dir:
         read_db_path = os.path.join(source_base_dir, "conversations", f"{src_cid}.db")
 
-    conn = sqlite3.connect(read_db_path)
-    cur = conn.cursor()
+    with open_database(read_db_path) as conn:
+        cur = conn.cursor()
 
-    # Verify target step existence
-    existing = cur.execute("SELECT idx FROM steps WHERE idx = ?", (target_step,)).fetchone()
-    if not existing:
-        max_idx = cur.execute("SELECT MAX(idx) FROM steps").fetchone()[0]
-        print(f"Warning: Step {target_step} does not exist in DB (current max step is {max_idx}).")
+        # Verify target step existence
+        existing = cur.execute("SELECT idx FROM steps WHERE idx = ?", (target_step,)).fetchone()
+        if not existing:
+            max_idx = cur.execute("SELECT MAX(idx) FROM steps").fetchone()[0]
+            print(f"Warning: Step {target_step} does not exist in DB (current max step is {max_idx}).")
 
-    # Count steps that will remain
-    remaining_steps = cur.execute("SELECT COUNT(*) FROM steps WHERE idx < ?", (target_step,)).fetchone()[0]
-    steps_to_delete = cur.execute("SELECT COUNT(*) FROM steps WHERE idx >= ?", (target_step,)).fetchone()[0]
+        # Count steps that will remain
+        remaining_steps = cur.execute("SELECT COUNT(*) FROM steps WHERE idx < ?", (target_step,)).fetchone()[0]
+        steps_to_delete = cur.execute("SELECT COUNT(*) FROM steps WHERE idx >= ?", (target_step,)).fetchone()[0]
 
-    # Calculate remaining model turns (step_type == 15) to trim gen_metadata and executor_metadata
-    remaining_model_turns = cur.execute(
-        "SELECT COUNT(*) FROM steps WHERE step_type = ? AND idx < ?",
-        (STEP_TYPE_MODEL_RESPONSE, target_step)
-    ).fetchone()[0]
+        # Calculate remaining model turns (step_type == 15) to trim gen_metadata and executor_metadata
+        remaining_model_turns = cur.execute(
+            "SELECT COUNT(*) FROM steps WHERE step_type = ? AND idx < ?",
+            (STEP_TYPE_MODEL_RESPONSE, target_step)
+        ).fetchone()[0]
 
-    # Calculate last user input step remaining
-    last_user_input = cur.execute(
-        "SELECT MAX(idx) FROM steps WHERE step_type = ? AND idx < ?",
-        (STEP_TYPE_USER_INPUT, target_step)
-    ).fetchone()[0]
-    if last_user_input is None:
-        last_user_input = -1
+        # Calculate last user input step remaining
+        last_user_input = cur.execute(
+            "SELECT MAX(idx) FROM steps WHERE step_type = ? AND idx < ?",
+            (STEP_TYPE_USER_INPUT, target_step)
+        ).fetchone()[0]
+        if last_user_input is None:
+            last_user_input = -1
 
-    # Identify cutoff timestamp and prompts from transcript_full
-    src_transcript_full = transcript_full_path
-    if not os.path.exists(src_transcript_full) and source_base_dir:
-        src_transcript_full = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
+        # Identify cutoff timestamp and prompts from transcript_full
+        src_transcript_full = transcript_full_path
+        if not os.path.exists(src_transcript_full) and source_base_dir:
+            src_transcript_full = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
 
-    cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_transcript_full, target_step)
-    # Inspect other DB tables
-    tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-    parent_refs_to_delete = 0
-    if "parent_references" in tables:
-        parent_refs_to_delete = cur.execute("SELECT COUNT(*) FROM parent_references WHERE idx >= ?", (target_step,)).fetchone()[0]
-    battle_infos_to_delete = 0
-    if "battle_mode_infos" in tables:
-        battle_infos_to_delete = cur.execute("SELECT COUNT(*) FROM battle_mode_infos WHERE idx >= ?", (target_step,)).fetchone()[0]
+        cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_transcript_full, target_step)
+        # Inspect other DB tables
+        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        parent_refs_to_delete = 0
+        if "parent_references" in tables:
+            parent_refs_to_delete = cur.execute("SELECT COUNT(*) FROM parent_references WHERE idx >= ?", (target_step,)).fetchone()[0]
+        battle_infos_to_delete = 0
+        if "battle_mode_infos" in tables:
+            battle_infos_to_delete = cur.execute("SELECT COUNT(*) FROM battle_mode_infos WHERE idx >= ?", (target_step,)).fetchone()[0]
 
-    # File paths to inspect for dry_run
-    src_dir = source_base_dir if (dry_run and source_base_dir) else base_dir
-    inspect_tf_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
-    inspect_tc_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript.jsonl")
-    inspect_chunks_full = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript_full")
-    inspect_chunks_comp = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript")
-    inspect_history_path = os.path.join(src_dir, "history.jsonl")
-    inspect_steps_dir = os.path.join(src_dir, "brain", src_cid, ".system_generated", "steps")
+        # File paths to inspect for dry_run
+        src_dir = source_base_dir if (dry_run and source_base_dir) else base_dir
+        inspect_tf_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
+        inspect_tc_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript.jsonl")
+        inspect_chunks_full = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript_full")
+        inspect_chunks_comp = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript")
+        inspect_history_path = os.path.join(src_dir, "history.jsonl")
+        inspect_steps_dir = os.path.join(src_dir, "brain", src_cid, ".system_generated", "steps")
 
-    if dry_run:
-        tf_del = count_or_truncate_jsonl(inspect_tf_path, target_step, dry_run=True)
-        tc_del = count_or_truncate_jsonl(inspect_tc_path, target_step, dry_run=True)
-        cf_del_lines, cf_del_files = count_or_truncate_chunks(inspect_chunks_full, target_step, dry_run=True)
-        cc_del_lines, cc_del_files = count_or_truncate_chunks(inspect_chunks_comp, target_step, dry_run=True)
-        hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True, prompt_cutoff_ms=prompt_cutoff_ms)
-        st_del, _, _ = sync_or_prune_step_dirs(inspect_steps_dir, target_step, dry_run=True)
+        if dry_run:
+            tf_del = count_or_truncate_jsonl(inspect_tf_path, target_step, dry_run=True)
+            tc_del = count_or_truncate_jsonl(inspect_tc_path, target_step, dry_run=True)
+            cf_del_lines, cf_del_files = count_or_truncate_chunks(inspect_chunks_full, target_step, dry_run=True)
+            cc_del_lines, cc_del_files = count_or_truncate_chunks(inspect_chunks_comp, target_step, dry_run=True)
+            hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True, prompt_cutoff_ms=prompt_cutoff_ms)
+            st_del, _, _ = sync_or_prune_step_dirs(inspect_steps_dir, target_step, dry_run=True)
 
-        if source_conv_id:
-            print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
-        else:
-            print(f"[DRY-RUN] Conversation ID: {conv_id}")
-        target_desc = f"delete steps >= {target_step} (before Model Response)" if arm_running else f"delete steps >= {target_step}"
-        print(f"[DRY-RUN] Rewind target: {target_desc}")
-        print(f"[DRY-RUN] Steps remaining: {remaining_steps}")
-        print(f"[DRY-RUN] Steps to be deleted from DB: {steps_to_delete}")
-        remove_future_subagents(src_dir, src_cid, target_step - 1, dry_run=True)
-        print(f"[DRY-RUN] gen_metadata / executor_metadata turns remaining: {remaining_model_turns}")
-        if parent_refs_to_delete:
-            print(f"[DRY-RUN] parent_references entries to be deleted: {parent_refs_to_delete}")
-        if battle_infos_to_delete:
-            print(f"[DRY-RUN] battle_mode_infos entries to be deleted: {battle_infos_to_delete}")
-        print(f"[DRY-RUN] Lines to truncate in transcript_full.jsonl: {tf_del}")
-        print(f"[DRY-RUN] Lines to truncate in transcript.jsonl: {tc_del}")
-        print(f"[DRY-RUN] Chunks to truncate: {cf_del_lines + cc_del_lines} lines (delete {cf_del_files + cc_del_files} empty chunk files)")
-        print(f"[DRY-RUN] Entries to filter from history.jsonl: {hist_del}")
-        if st_del:
-            print(f"[DRY-RUN] Step artifact directories to purge: {st_del}")
-        if os.path.exists(presence_lock_path) or (source_base_dir and os.path.exists(os.path.join(source_base_dir, "presence", f"{conv_id}.lock"))):
-            print(f"[DRY-RUN] Presence lock would be removed: {conv_id}.lock")
-        if arm_running:
-            print(f"[DRY-RUN] Armed conversation_summaries.db (step_count={remaining_steps}, status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1)")
-        else:
-            print(f"[DRY-RUN] Summary step_count will be set to: {remaining_steps}")
-            print(f"[DRY-RUN] Summary last_user_input_step_index will be set to: {last_user_input}")
-        conn.close()
-        return
+            if source_conv_id:
+                print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
+            else:
+                print(f"[DRY-RUN] Conversation ID: {conv_id}")
+            target_desc = f"delete steps >= {target_step} (before Model Response)" if arm_running else f"delete steps >= {target_step}"
+            print(f"[DRY-RUN] Rewind target: {target_desc}")
+            print(f"[DRY-RUN] Steps remaining: {remaining_steps}")
+            print(f"[DRY-RUN] Steps to be deleted from DB: {steps_to_delete}")
+            remove_future_subagents(src_dir, src_cid, target_step - 1, dry_run=True)
+            print(f"[DRY-RUN] gen_metadata / executor_metadata turns remaining: {remaining_model_turns}")
+            if parent_refs_to_delete:
+                print(f"[DRY-RUN] parent_references entries to be deleted: {parent_refs_to_delete}")
+            if battle_infos_to_delete:
+                print(f"[DRY-RUN] battle_mode_infos entries to be deleted: {battle_infos_to_delete}")
+            print(f"[DRY-RUN] Lines to truncate in transcript_full.jsonl: {tf_del}")
+            print(f"[DRY-RUN] Lines to truncate in transcript.jsonl: {tc_del}")
+            print(f"[DRY-RUN] Chunks to truncate: {cf_del_lines + cc_del_lines} lines (delete {cf_del_files + cc_del_files} empty chunk files)")
+            print(f"[DRY-RUN] Entries to filter from history.jsonl: {hist_del}")
+            if st_del:
+                print(f"[DRY-RUN] Step artifact directories to purge: {st_del}")
+            if os.path.exists(presence_lock_path) or (source_base_dir and os.path.exists(os.path.join(source_base_dir, "presence", f"{conv_id}.lock"))):
+                print(f"[DRY-RUN] Presence lock would be removed: {conv_id}.lock")
+            if arm_running:
+                print(f"[DRY-RUN] Armed conversation_summaries.db (step_count={remaining_steps}, status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1)")
+            else:
+                print(f"[DRY-RUN] Summary step_count will be set to: {remaining_steps}")
+                print(f"[DRY-RUN] Summary last_user_input_step_index will be set to: {last_user_input}")
+            return
 
-    kept_ids = kept_message_ids(cur, target_step - 1)
+        kept_ids = kept_message_ids(cur, target_step - 1)
 
-    # 1. Update conversations/<id>.db
-    cur.execute("DELETE FROM steps WHERE idx >= ?", (target_step,))
-    trim_turn_metadata(cur)
-    if "parent_references" in tables:
-        cur.execute("DELETE FROM parent_references WHERE idx >= ?", (target_step,))
-    if "battle_mode_infos" in tables:
-        cur.execute("DELETE FROM battle_mode_infos WHERE idx >= ?", (target_step,))
-    conn.commit()
-    conn.close()
+        # 1. Update conversations/<id>.db
+        cur.execute("DELETE FROM steps WHERE idx >= ?", (target_step,))
+        trim_turn_metadata(cur)
+        if "parent_references" in tables:
+            cur.execute("DELETE FROM parent_references WHERE idx >= ?", (target_step,))
+        if "battle_mode_infos" in tables:
+            cur.execute("DELETE FROM battle_mode_infos WHERE idx >= ?", (target_step,))
 
     # 2. Update conversation_summaries.db
     if os.path.exists(summary_db_path):
-        s_conn = sqlite3.connect(summary_db_path)
-        s_cur = s_conn.cursor()
-        if arm_running:
-            s_cur.execute("""
-                UPDATE conversation_summaries
-                SET step_count = ?,
-                    last_user_input_step_index = ?,
-                    status = 'CASCADE_RUN_STATUS_RUNNING',
-                    not_fully_idle = 1,
-                    raw_summary = NULL
-                WHERE conversation_id = ?
-            """, (remaining_steps, last_user_input, conv_id))
-        else:
-            s_cur.execute("""
-                UPDATE conversation_summaries
-                SET step_count = ?,
-                    last_user_input_step_index = ?,
-                    raw_summary = NULL
-                WHERE conversation_id = ?
-            """, (remaining_steps, last_user_input, conv_id))
-            # An earlier command may have marked the session as running, and nothing is running now
-            columns = {row[1] for row in s_cur.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
-            if {"status", "not_fully_idle"} <= columns:
+        with open_database(summary_db_path) as s_conn:
+            s_cur = s_conn.cursor()
+            if arm_running:
                 s_cur.execute("""
                     UPDATE conversation_summaries
-                    SET status = 'CASCADE_RUN_STATUS_IDLE',
-                        not_fully_idle = 0
+                    SET step_count = ?,
+                        last_user_input_step_index = ?,
+                        status = 'CASCADE_RUN_STATUS_RUNNING',
+                        not_fully_idle = 1,
+                        raw_summary = NULL
                     WHERE conversation_id = ?
-                """, (conv_id,))
-        s_conn.commit()
-        s_conn.close()
+                """, (remaining_steps, last_user_input, conv_id))
+            else:
+                s_cur.execute("""
+                    UPDATE conversation_summaries
+                    SET step_count = ?,
+                        last_user_input_step_index = ?,
+                        raw_summary = NULL
+                    WHERE conversation_id = ?
+                """, (remaining_steps, last_user_input, conv_id))
+                # An earlier command may have marked the session as running, and nothing is running now
+                columns = {row[1] for row in s_cur.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
+                if {"status", "not_fully_idle"} <= columns:
+                    s_cur.execute("""
+                        UPDATE conversation_summaries
+                        SET status = 'CASCADE_RUN_STATUS_IDLE',
+                            not_fully_idle = 0
+                        WHERE conversation_id = ?
+                    """, (conv_id,))
 
     # 3. Truncate transcript files
     tf_removed = count_or_truncate_jsonl(transcript_full_path, target_step, dry_run=False)
@@ -2947,373 +2942,358 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
     if dry_run and source_base_dir:
         read_db_path = os.path.join(source_base_dir, "conversations", f"{src_cid}.db")
 
-    conn = sqlite3.connect(read_db_path)
-    cur = conn.cursor()
+    with open_database(read_db_path) as conn:
+        cur = conn.cursor()
 
-    # Verify target_step and result_step existence
-    row_target = cur.execute("SELECT idx, step_type FROM steps WHERE idx = ?", (target_step,)).fetchone()
-    if not row_target:
-        conn.close()
-        raise ValueError(f"Target step {target_step} does not exist in DB.")
+        # Verify target_step and result_step existence
+        row_target = cur.execute("SELECT idx, step_type FROM steps WHERE idx = ?", (target_step,)).fetchone()
+        if not row_target:
+            raise ValueError(f"Target step {target_step} does not exist in DB.")
 
-    row_result = cur.execute("SELECT idx, step_type, step_payload FROM steps WHERE idx = ?", (result_step,)).fetchone()
-    if not row_result:
-        conn.close()
-        raise ValueError(f"Result step {result_step} does not exist in DB for tool call at step {target_step}.")
-    _, r_step_type, orig_payload = row_result
-    if r_step_type not in (132, 5):
-        conn.close()
-        raise ValueError(f"Step {result_step} has step_type {r_step_type}, expected 132 or 5 (tool result for step {target_step}).")
+        row_result = cur.execute("SELECT idx, step_type, step_payload FROM steps WHERE idx = ?", (result_step,)).fetchone()
+        if not row_result:
+            raise ValueError(f"Result step {result_step} does not exist in DB for tool call at step {target_step}.")
+        _, r_step_type, orig_payload = row_result
+        if r_step_type not in (132, 5):
+            raise ValueError(f"Step {result_step} has step_type {r_step_type}, expected 132 or 5 (tool result for step {target_step}).")
 
-    # Only a simulated command error means a background task never ran, which makes its log
-    # obsolete. Anywhere else, "task-N" in a result is just text.
-    src_tf = transcript_full_path
-    if not os.path.exists(src_tf) and source_base_dir:
-        src_tf = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
-    last_result_step = find_last_result_step(cur, src_tf, target_step)
+        # Only a simulated command error means a background task never ran, which makes its log
+        # obsolete. Anywhere else, "task-N" in a result is just text.
+        src_tf = transcript_full_path
+        if not os.path.exists(src_tf) and source_base_dir:
+            src_tf = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
+        last_result_step = find_last_result_step(cur, src_tf, target_step)
 
-    bg_task_id = None
-    if simulate_error is not None and tool_name in COMMAND_TOOLS:
-        bg_task_id = find_launched_task(src_tf, result_step, orig_payload)
+        bg_task_id = None
+        if simulate_error is not None and tool_name in COMMAND_TOOLS:
+            bg_task_id = find_launched_task(src_tf, result_step, orig_payload)
 
-    # Determine replacement strings and web content
-    old_str = replace_old
-    new_str = replace_new
-    web_content_text = None
-    err_detail = None
-    inquiry_questions = None
-    inquiry_resolved_selections = None
+        # Determine replacement strings and web content
+        old_str = replace_old
+        new_str = replace_new
+        web_content_text = None
+        err_detail = None
+        inquiry_questions = None
+        inquiry_resolved_selections = None
 
-    if choice is not None or write_in is not None:
-        src_for_qs = source_base_dir if source_base_dir else base_dir
-        questions = extract_inquiry_questions(src_for_qs, src_cid, target_step, orig_payload)
-        if not questions:
-            questions = extract_inquiry_questions(base_dir, conv_id, target_step, orig_payload)
-        if not questions:
-            conn.close()
-            raise ValueError(f"Could not extract 'questions' schema from ask_question step {target_step}.")
+        if choice is not None or write_in is not None:
+            src_for_qs = source_base_dir if source_base_dir else base_dir
+            questions = extract_inquiry_questions(src_for_qs, src_cid, target_step, orig_payload)
+            if not questions:
+                questions = extract_inquiry_questions(base_dir, conv_id, target_step, orig_payload)
+            if not questions:
+                raise ValueError(f"Could not extract 'questions' schema from ask_question step {target_step}.")
 
-        formatted_ans, _, resolved_selections = build_inquiry_answer(questions, choice_spec=choice, write_in_spec=write_in)
-        new_str = formatted_ans
-        inquiry_questions = questions
-        inquiry_resolved_selections = resolved_selections
+            formatted_ans, _, resolved_selections = build_inquiry_answer(questions, choice_spec=choice, write_in_spec=write_in)
+            new_str = formatted_ans
+            inquiry_questions = questions
+            inquiry_resolved_selections = resolved_selections
 
-    elif replace_web_content:
-        web_content_text = text_or_file(replace_web_content)[0]
+        elif replace_web_content:
+            web_content_text = text_or_file(replace_web_content)[0]
 
-    if simulate_error is not None:
-        if tool_name in COMMAND_TOOLS:
-            raw_err = str(simulate_error).strip() if (simulate_error is not True and simulate_error != "") else ""
-            err_code = 1
-            err_text = None
-            if error_output is not None:
-                err_text = text_or_file(error_output)[0]
-                if raw_err.isdigit():
-                    err_code = int(raw_err)
-            elif replace_text is not None:
-                err_text = replace_text
-                if raw_err.isdigit():
-                    err_code = int(raw_err)
-            elif replace_file is not None:
-                if not os.path.exists(replace_file):
-                    conn.close()
-                    raise FileNotFoundError(f"Replacement file not found: {replace_file}")
-                with open(replace_file, "r", encoding="utf-8") as rf:
-                    err_text = rf.read()
-                if raw_err.isdigit():
-                    err_code = int(raw_err)
-            elif ":" in raw_err and raw_err.split(":", 1)[0].isdigit():
-                code_part, text_part = raw_err.split(":", 1)
-                err_code = int(code_part)
-                err_text = text_part.strip()
-            elif raw_err.isdigit():
-                err_code = int(raw_err)
-                err_text = ""
-            elif raw_err:
-                err_text = raw_err
-                if "command not found" in raw_err.lower():
-                    err_code = 127
-                else:
-                    err_code = 1
-            else:
-                err_code = 1
-                err_text = ""
-
-            new_str = command_result_text(read_field(orig_payload, (140, 2, 1)), err_code, err_text).strip()
-            err_detail = f"exit code {err_code}" + (f": {err_text.strip()}" if err_text else "")
-        else:
-            target_url = extract_url_from_step(source_base_dir or base_dir, src_cid, target_step, result_step, orig_payload)
-            if not target_url:
-                target_url = "<URL>"
-            err_val = str(simulate_error).strip()
-            if not err_val:
-                err_val = "404"
-            if err_val.isdigit() or (len(err_val) == 3 and err_val[0] in "12345"):
-                err_detail = f"failed to get URL {target_url}: status code {err_val}"
-            elif "failed to" in err_val.lower() or "error" in err_val.lower() or "status code" in err_val.lower():
-                err_detail = err_val
-            else:
-                err_detail = f"failed to get URL {target_url}: {err_val}"
-
-            new_str = f"Encountered error in step execution: Failed to fetch document content at {target_url}: {err_detail}"
-
-    elif replace_file:
-        if not os.path.exists(replace_file):
-            conn.close()
-            raise FileNotFoundError(f"Replacement file not found: {replace_file}")
-        with open(replace_file, "r", encoding="utf-8") as f:
-            content_from_file = f.read()
-        new_str = content_from_file
-    elif replace_text:
-        new_str = replace_text
-
-    # The agent reads the stored result, which real sessions fill with the page as well as a pointer to content.md.
-    # So the page saved in content.md is looked for there and replaced. A result without it, such as one holding
-    # only the pointer, is left alone: the agent reaches the page through content.md, and its layout is unknown.
-    page_in_result = False
-    if web_content_text is not None and not old_str and not new_str:
-        saved_page_file = os.path.join(steps_dir, str(result_step), "content.md")
-        if not os.path.exists(saved_page_file) and source_base_dir:
-            saved_page_file = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "steps", str(result_step), "content.md")
-        saved_page = None
-        if os.path.exists(saved_page_file):
-            with open(saved_page_file, "r", encoding="utf-8", newline="") as f:
-                saved_page = f.read()
-        if saved_page and replace_in_result(orig_payload, saved_page.encode("utf-8"), web_content_text.encode("utf-8"))[1]:
-            old_str = saved_page
-            new_str = web_content_text
-            page_in_result = True
-
-    if not old_str and not new_str and web_content_text is None:
-        conn.close()
-        raise ValueError(
-            f"Intervene mode on step {target_step} ('{tool_name}') requires intervention content.\n"
-            "Please provide --choice, --write-in, --replace-text, --replace-file, --replace-old/--replace-new, "
-            "--simulate-error, or --replace-web-content."
-        )
-
-    if old_str and not new_str and web_content_text is None:
-        conn.close()
-        raise ValueError(f"The replacement text is empty, so step {result_step} would not change. Nothing was changed.")
-
-    # Without a search text, the new text replaces the whole result
-    whole_result = not replace_old and not page_in_result
-    count = 0
-    new_payload = orig_payload
-    # The same change, for the result's display copy in steps.render_info
-    render_change = None
-    if new_str:
-        if not old_str:
-            extracted = None
-            # 1. Try checking steps/<result_step>/output.txt
-            step_out_file = os.path.join(steps_dir, str(result_step), "output.txt")
-            if not os.path.exists(step_out_file) and source_base_dir:
-                step_out_file = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "steps", str(result_step), "output.txt")
-            if os.path.exists(step_out_file):
-                try:
-                    # newline="" keeps CRLF line endings, or the text would no longer match the stored result
-                    with open(step_out_file, "r", encoding="utf-8", newline="") as f:
-                        extracted = f.read()
-                except Exception:
-                    pass
-
-            # 2. Try field 14.4 (for view_file)
-            if not extracted:
-                extracted = find_field_14_4(orig_payload)
-
-            # 2.5 Try field 140.2 (for generic / inquiry / command observation)
-            if not extracted:
-                extracted = find_field_140_2(orig_payload)
-
-            # 3. Try transcript_full
-            if not extracted:
-                src_tf = transcript_full_path
-                if not os.path.exists(src_tf) and source_base_dir:
-                    src_tf = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
-                extracted = extract_content_from_transcript(src_tf, result_step)
-                if extracted:
-                    m = re.match(r"Created At: [^\n]+\nCompleted At: [^\n]+\n+(.*)", extracted, re.DOTALL)
-                    if m:
-                        extracted = m.group(1)
-
-            if extracted:
-                old_str = extracted
-
-        if tool_name in COMMAND_TOOLS and simulate_error is not None:
-            has_f148 = False
-            try:
-                has_f148 = any(fn == 148 for fn, wt, val in parse_fields(orig_payload))
-            except Exception:
-                pass
-            new_payload, proto_mod = update_command_result_payload(
-                orig_payload,
-                exit_code=err_code,
-                error_output=err_text if err_text is not None else "",
-                strip_background=bool(bg_task_id) or has_f148
-            )
-            if proto_mod:
-                count += 1
-                render_change = lambda data: update_render_record(data, err_code, (err_text or "").strip())
-        elif whole_result:
-            new_payload, count = set_result_text(orig_payload, new_str)
-            render_change = lambda data: set_result_text(data, new_str, RENDER_INFO_PATH)[0]
-
-        if count == 0:
-            if not old_str:
-                conn.close()
-                raise ValueError(
-                    f"Could not automatically detect original observation in step {result_step} payload. Please provide --replace-old."
-                )
-            pair = (old_str.encode("utf-8"), new_str.encode("utf-8"))
-            new_payload, count = replace_in_result(orig_payload, *pair)
-            if count == 0:
-                pair = (old_str.strip().encode("utf-8"), new_str.strip().encode("utf-8"))
-                new_payload, count = replace_in_result(orig_payload, *pair)
-            arguments = tool_argument_values(orig_payload)
-            render_change = lambda data: replace_in_result(data, pair[0], pair[1], RENDER_INFO_PATH, arguments)[0]
-
-        if tool_name in INQUIRY_TOOLS and inquiry_questions and inquiry_resolved_selections:
-            new_payload, entry_count = update_inquiry_entries(new_payload, inquiry_questions, inquiry_resolved_selections)
-            count += entry_count
-
-        if count == 0:
-            conn.close()
-            raise ValueError(f"Could not find '{clean_preview(old_str, 50)}' in step {result_step}, so the replacement was not applied. Nothing was changed.")
-
-    # Steps count calculation
-    remaining_steps = cur.execute("SELECT COUNT(*) FROM steps WHERE idx <= ?", (last_result_step,)).fetchone()[0]
-    steps_to_delete = cur.execute("SELECT COUNT(*) FROM steps WHERE idx > ?", (last_result_step,)).fetchone()[0]
-
-    remaining_model_turns = cur.execute(
-        "SELECT COUNT(*) FROM steps WHERE step_type = ? AND idx <= ?",
-        (STEP_TYPE_MODEL_RESPONSE, last_result_step)
-    ).fetchone()[0]
-
-    last_user_input = cur.execute(
-        "SELECT MAX(idx) FROM steps WHERE step_type = ? AND idx <= ?",
-        (STEP_TYPE_USER_INPUT, last_result_step)
-    ).fetchone()[0]
-    if last_user_input is None:
-        last_user_input = -1
-
-    # Cutoff timestamp for history and messages: timestamp after result_step
-    src_transcript_full = transcript_full_path
-    if not os.path.exists(src_transcript_full) and source_base_dir:
-        src_transcript_full = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
-
-    cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_transcript_full, last_result_step + 1)
-    tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-    parent_refs_to_delete = 0
-    if "parent_references" in tables:
-        parent_refs_to_delete = cur.execute("SELECT COUNT(*) FROM parent_references WHERE idx > ?", (last_result_step,)).fetchone()[0]
-    battle_infos_to_delete = 0
-    if "battle_mode_infos" in tables:
-        battle_infos_to_delete = cur.execute("SELECT COUNT(*) FROM battle_mode_infos WHERE idx > ?", (last_result_step,)).fetchone()[0]
-
-    # Dry run paths
-    src_dir = source_base_dir if (dry_run and source_base_dir) else base_dir
-    inspect_tf_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
-    inspect_tc_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript.jsonl")
-    inspect_chunks_full = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript_full")
-    inspect_chunks_comp = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript")
-    inspect_history_path = os.path.join(src_dir, "history.jsonl")
-    inspect_steps_dir = os.path.join(src_dir, "brain", src_cid, ".system_generated", "steps")
-
-    if dry_run:
-        tf_del = modify_or_truncate_jsonl(inspect_tf_path, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
-        tc_del = modify_or_truncate_jsonl(inspect_tc_path, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
-        cf_del_lines, cf_del_files = modify_or_truncate_chunks(inspect_chunks_full, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
-        cc_del_lines, cc_del_files = modify_or_truncate_chunks(inspect_chunks_comp, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
-        hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True, prompt_cutoff_ms=prompt_cutoff_ms)
-        st_del, st_mod, st_rem_files = sync_or_prune_step_dirs(
-            inspect_steps_dir,
-            last_result_step,
-            modify_step=result_step,
-            old_str=old_str,
-            new_str=new_str,
-            new_web_content=web_content_text,
-            delete_web_content=(simulate_error is not None),
-            dry_run=True,
-            whole_result=whole_result
-        )
-
-        if source_conv_id:
-            print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
-        else:
-            print(f"[DRY-RUN] Conversation ID: {conv_id}")
-        print(f"[DRY-RUN] Intervene Mode: Tool Call Step {target_step} ({tool_name}) -> Tool Result Step {result_step}")
         if simulate_error is not None:
             if tool_name in COMMAND_TOOLS:
-                print(f"[DRY-RUN] Simulating command execution error: '{clean_preview(new_str, 70)}'")
+                raw_err = str(simulate_error).strip() if (simulate_error is not True and simulate_error != "") else ""
+                err_code = 1
+                err_text = None
+                if error_output is not None:
+                    err_text = text_or_file(error_output)[0]
+                    if raw_err.isdigit():
+                        err_code = int(raw_err)
+                elif replace_text is not None:
+                    err_text = replace_text
+                    if raw_err.isdigit():
+                        err_code = int(raw_err)
+                elif replace_file is not None:
+                    if not os.path.exists(replace_file):
+                        raise FileNotFoundError(f"Replacement file not found: {replace_file}")
+                    with open(replace_file, "r", encoding="utf-8") as rf:
+                        err_text = rf.read()
+                    if raw_err.isdigit():
+                        err_code = int(raw_err)
+                elif ":" in raw_err and raw_err.split(":", 1)[0].isdigit():
+                    code_part, text_part = raw_err.split(":", 1)
+                    err_code = int(code_part)
+                    err_text = text_part.strip()
+                elif raw_err.isdigit():
+                    err_code = int(raw_err)
+                    err_text = ""
+                elif raw_err:
+                    err_text = raw_err
+                    if "command not found" in raw_err.lower():
+                        err_code = 127
+                    else:
+                        err_code = 1
+                else:
+                    err_code = 1
+                    err_text = ""
+
+                new_str = command_result_text(read_field(orig_payload, (140, 2, 1)), err_code, err_text).strip()
+                err_detail = f"exit code {err_code}" + (f": {err_text.strip()}" if err_text else "")
             else:
-                print(f"[DRY-RUN] Simulating web fetch error: '{clean_preview(new_str, 70)}'")
-        elif tool_name in INQUIRY_TOOLS and (choice or write_in):
-            desc_type = f"Choice '{choice}'" if choice else f"Write-in '{write_in}'"
-            print(f"[DRY-RUN] Inquiry resolution ({desc_type}): '{clean_preview(new_str, 70)}'")
-            print(f"[DRY-RUN] Protobuf payload substitutions: {count}")
-        elif old_str or new_str:
-            print(f"[DRY-RUN] String replacement: '{clean_preview(old_str or '', 50)}' -> '{clean_preview(new_str or '', 50)}'")
-            print(f"[DRY-RUN] Protobuf payload substitutions: {count}")
-        if web_content_text is not None:
-            print(f"[DRY-RUN] Web content replacement: steps/{result_step}/content.md ({len(web_content_text)} chars)")
-        if bg_task_id:
-            print(f"[DRY-RUN] Would remove background task log: tasks/{bg_task_id}.log")
-            print(f"[DRY-RUN] Would remove background task messages for: {bg_task_id}")
-        print(f"[DRY-RUN] Steps remaining: {remaining_steps} (steps 0 to {last_result_step})")
-        print(f"[DRY-RUN] Steps to be deleted from DB: {steps_to_delete}")
-        remove_future_subagents(src_dir, src_cid, last_result_step, dry_run=True)
-        print(f"[DRY-RUN] gen_metadata / executor_metadata turns remaining: {remaining_model_turns}")
-        if parent_refs_to_delete:
-            print(f"[DRY-RUN] parent_references entries to be deleted: {parent_refs_to_delete}")
-        if battle_infos_to_delete:
-            print(f"[DRY-RUN] battle_mode_infos entries to be deleted: {battle_infos_to_delete}")
-        print(f"[DRY-RUN] Lines to truncate in transcript_full.jsonl: {tf_del}")
-        print(f"[DRY-RUN] Lines to truncate in transcript.jsonl: {tc_del}")
-        print(f"[DRY-RUN] Chunks to truncate: {cf_del_lines + cc_del_lines} lines (delete {cf_del_files + cc_del_files} empty chunk files)")
-        print(f"[DRY-RUN] Entries to filter from history.jsonl: {hist_del}")
-        if st_mod:
-            print(f"[DRY-RUN] Step artifact files to update (steps/{result_step}/output.txt / content.md): {st_mod}")
-        if st_rem_files:
-            print(f"[DRY-RUN] Step artifact files to delete (steps/{result_step}/content.md): {st_rem_files}")
-        if st_del:
-            print(f"[DRY-RUN] Downstream step artifact directories to purge: {st_del}")
-        print(f"[DRY-RUN] Summary step_count will be set to: {remaining_steps}")
-        print(f"[DRY-RUN] Summary last_user_input_step_index will be set to: {last_user_input}")
-        print(f"[DRY-RUN] Summary status will be set to: 'CASCADE_RUN_STATUS_RUNNING'")
-        print(f"[DRY-RUN] Summary not_fully_idle will be set to: 1")
-        conn.close()
-        return
+                target_url = extract_url_from_step(source_base_dir or base_dir, src_cid, target_step, result_step, orig_payload)
+                if not target_url:
+                    target_url = "<URL>"
+                err_val = str(simulate_error).strip()
+                if not err_val:
+                    err_val = "404"
+                if err_val.isdigit() or (len(err_val) == 3 and err_val[0] in "12345"):
+                    err_detail = f"failed to get URL {target_url}: status code {err_val}"
+                elif "failed to" in err_val.lower() or "error" in err_val.lower() or "status code" in err_val.lower():
+                    err_detail = err_val
+                else:
+                    err_detail = f"failed to get URL {target_url}: {err_val}"
 
-    kept_ids = kept_message_ids(cur, last_result_step)
+                new_str = f"Encountered error in step execution: Failed to fetch document content at {target_url}: {err_detail}"
 
-    # 1. Update conversations/<id>.db
-    cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, result_step))
-    if render_change:
-        update_render_info(cur, result_step, render_change)
-    cur.execute("DELETE FROM steps WHERE idx > ?", (last_result_step,))
-    trim_turn_metadata(cur)
-    if "parent_references" in tables:
-        cur.execute("DELETE FROM parent_references WHERE idx > ?", (last_result_step,))
-    if "battle_mode_infos" in tables:
-        cur.execute("DELETE FROM battle_mode_infos WHERE idx > ?", (last_result_step,))
-    conn.commit()
-    conn.close()
+        elif replace_file:
+            if not os.path.exists(replace_file):
+                raise FileNotFoundError(f"Replacement file not found: {replace_file}")
+            with open(replace_file, "r", encoding="utf-8") as f:
+                content_from_file = f.read()
+            new_str = content_from_file
+        elif replace_text:
+            new_str = replace_text
+
+        # The agent reads the stored result, which real sessions fill with the page as well as a pointer to content.md.
+        # So the page saved in content.md is looked for there and replaced. A result without it, such as one holding
+        # only the pointer, is left alone: the agent reaches the page through content.md, and its layout is unknown.
+        page_in_result = False
+        if web_content_text is not None and not old_str and not new_str:
+            saved_page_file = os.path.join(steps_dir, str(result_step), "content.md")
+            if not os.path.exists(saved_page_file) and source_base_dir:
+                saved_page_file = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "steps", str(result_step), "content.md")
+            saved_page = None
+            if os.path.exists(saved_page_file):
+                with open(saved_page_file, "r", encoding="utf-8", newline="") as f:
+                    saved_page = f.read()
+            if saved_page and replace_in_result(orig_payload, saved_page.encode("utf-8"), web_content_text.encode("utf-8"))[1]:
+                old_str = saved_page
+                new_str = web_content_text
+                page_in_result = True
+
+        if not old_str and not new_str and web_content_text is None:
+            raise ValueError(
+                f"Intervene mode on step {target_step} ('{tool_name}') requires intervention content.\n"
+                "Please provide --choice, --write-in, --replace-text, --replace-file, --replace-old/--replace-new, "
+                "--simulate-error, or --replace-web-content."
+            )
+
+        if old_str and not new_str and web_content_text is None:
+            raise ValueError(f"The replacement text is empty, so step {result_step} would not change. Nothing was changed.")
+
+        # Without a search text, the new text replaces the whole result
+        whole_result = not replace_old and not page_in_result
+        count = 0
+        new_payload = orig_payload
+        # The same change, for the result's display copy in steps.render_info
+        render_change = None
+        if new_str:
+            if not old_str:
+                extracted = None
+                # 1. Try checking steps/<result_step>/output.txt
+                step_out_file = os.path.join(steps_dir, str(result_step), "output.txt")
+                if not os.path.exists(step_out_file) and source_base_dir:
+                    step_out_file = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "steps", str(result_step), "output.txt")
+                if os.path.exists(step_out_file):
+                    try:
+                        # newline="" keeps CRLF line endings, or the text would no longer match the stored result
+                        with open(step_out_file, "r", encoding="utf-8", newline="") as f:
+                            extracted = f.read()
+                    except Exception:
+                        pass
+
+                # 2. Try field 14.4 (for view_file)
+                if not extracted:
+                    extracted = find_field_14_4(orig_payload)
+
+                # 2.5 Try field 140.2 (for generic / inquiry / command observation)
+                if not extracted:
+                    extracted = find_field_140_2(orig_payload)
+
+                # 3. Try transcript_full
+                if not extracted:
+                    src_tf = transcript_full_path
+                    if not os.path.exists(src_tf) and source_base_dir:
+                        src_tf = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
+                    extracted = extract_content_from_transcript(src_tf, result_step)
+                    if extracted:
+                        m = re.match(r"Created At: [^\n]+\nCompleted At: [^\n]+\n+(.*)", extracted, re.DOTALL)
+                        if m:
+                            extracted = m.group(1)
+
+                if extracted:
+                    old_str = extracted
+
+            if tool_name in COMMAND_TOOLS and simulate_error is not None:
+                has_f148 = False
+                try:
+                    has_f148 = any(fn == 148 for fn, wt, val in parse_fields(orig_payload))
+                except Exception:
+                    pass
+                new_payload, proto_mod = update_command_result_payload(
+                    orig_payload,
+                    exit_code=err_code,
+                    error_output=err_text if err_text is not None else "",
+                    strip_background=bool(bg_task_id) or has_f148
+                )
+                if proto_mod:
+                    count += 1
+                    render_change = lambda data: update_render_record(data, err_code, (err_text or "").strip())
+            elif whole_result:
+                new_payload, count = set_result_text(orig_payload, new_str)
+                render_change = lambda data: set_result_text(data, new_str, RENDER_INFO_PATH)[0]
+
+            if count == 0:
+                if not old_str:
+                    raise ValueError(
+                        f"Could not automatically detect original observation in step {result_step} payload. Please provide --replace-old."
+                    )
+                pair = (old_str.encode("utf-8"), new_str.encode("utf-8"))
+                new_payload, count = replace_in_result(orig_payload, *pair)
+                if count == 0:
+                    pair = (old_str.strip().encode("utf-8"), new_str.strip().encode("utf-8"))
+                    new_payload, count = replace_in_result(orig_payload, *pair)
+                arguments = tool_argument_values(orig_payload)
+                render_change = lambda data: replace_in_result(data, pair[0], pair[1], RENDER_INFO_PATH, arguments)[0]
+
+            if tool_name in INQUIRY_TOOLS and inquiry_questions and inquiry_resolved_selections:
+                new_payload, entry_count = update_inquiry_entries(new_payload, inquiry_questions, inquiry_resolved_selections)
+                count += entry_count
+
+            if count == 0:
+                raise ValueError(f"Could not find '{clean_preview(old_str, 50)}' in step {result_step}, so the replacement was not applied. Nothing was changed.")
+
+        # Steps count calculation
+        remaining_steps = cur.execute("SELECT COUNT(*) FROM steps WHERE idx <= ?", (last_result_step,)).fetchone()[0]
+        steps_to_delete = cur.execute("SELECT COUNT(*) FROM steps WHERE idx > ?", (last_result_step,)).fetchone()[0]
+
+        remaining_model_turns = cur.execute(
+            "SELECT COUNT(*) FROM steps WHERE step_type = ? AND idx <= ?",
+            (STEP_TYPE_MODEL_RESPONSE, last_result_step)
+        ).fetchone()[0]
+
+        last_user_input = cur.execute(
+            "SELECT MAX(idx) FROM steps WHERE step_type = ? AND idx <= ?",
+            (STEP_TYPE_USER_INPUT, last_result_step)
+        ).fetchone()[0]
+        if last_user_input is None:
+            last_user_input = -1
+
+        # Cutoff timestamp for history and messages: timestamp after result_step
+        src_transcript_full = transcript_full_path
+        if not os.path.exists(src_transcript_full) and source_base_dir:
+            src_transcript_full = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
+
+        cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_transcript_full, last_result_step + 1)
+        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        parent_refs_to_delete = 0
+        if "parent_references" in tables:
+            parent_refs_to_delete = cur.execute("SELECT COUNT(*) FROM parent_references WHERE idx > ?", (last_result_step,)).fetchone()[0]
+        battle_infos_to_delete = 0
+        if "battle_mode_infos" in tables:
+            battle_infos_to_delete = cur.execute("SELECT COUNT(*) FROM battle_mode_infos WHERE idx > ?", (last_result_step,)).fetchone()[0]
+
+        # Dry run paths
+        src_dir = source_base_dir if (dry_run and source_base_dir) else base_dir
+        inspect_tf_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
+        inspect_tc_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript.jsonl")
+        inspect_chunks_full = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript_full")
+        inspect_chunks_comp = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript")
+        inspect_history_path = os.path.join(src_dir, "history.jsonl")
+        inspect_steps_dir = os.path.join(src_dir, "brain", src_cid, ".system_generated", "steps")
+
+        if dry_run:
+            tf_del = modify_or_truncate_jsonl(inspect_tf_path, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
+            tc_del = modify_or_truncate_jsonl(inspect_tc_path, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
+            cf_del_lines, cf_del_files = modify_or_truncate_chunks(inspect_chunks_full, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
+            cc_del_lines, cc_del_files = modify_or_truncate_chunks(inspect_chunks_comp, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
+            hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True, prompt_cutoff_ms=prompt_cutoff_ms)
+            st_del, st_mod, st_rem_files = sync_or_prune_step_dirs(
+                inspect_steps_dir,
+                last_result_step,
+                modify_step=result_step,
+                old_str=old_str,
+                new_str=new_str,
+                new_web_content=web_content_text,
+                delete_web_content=(simulate_error is not None),
+                dry_run=True,
+                whole_result=whole_result
+            )
+
+            if source_conv_id:
+                print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
+            else:
+                print(f"[DRY-RUN] Conversation ID: {conv_id}")
+            print(f"[DRY-RUN] Intervene Mode: Tool Call Step {target_step} ({tool_name}) -> Tool Result Step {result_step}")
+            if simulate_error is not None:
+                if tool_name in COMMAND_TOOLS:
+                    print(f"[DRY-RUN] Simulating command execution error: '{clean_preview(new_str, 70)}'")
+                else:
+                    print(f"[DRY-RUN] Simulating web fetch error: '{clean_preview(new_str, 70)}'")
+            elif tool_name in INQUIRY_TOOLS and (choice or write_in):
+                desc_type = f"Choice '{choice}'" if choice else f"Write-in '{write_in}'"
+                print(f"[DRY-RUN] Inquiry resolution ({desc_type}): '{clean_preview(new_str, 70)}'")
+                print(f"[DRY-RUN] Protobuf payload substitutions: {count}")
+            elif old_str or new_str:
+                print(f"[DRY-RUN] String replacement: '{clean_preview(old_str or '', 50)}' -> '{clean_preview(new_str or '', 50)}'")
+                print(f"[DRY-RUN] Protobuf payload substitutions: {count}")
+            if web_content_text is not None:
+                print(f"[DRY-RUN] Web content replacement: steps/{result_step}/content.md ({len(web_content_text)} chars)")
+            if bg_task_id:
+                print(f"[DRY-RUN] Would remove background task log: tasks/{bg_task_id}.log")
+                print(f"[DRY-RUN] Would remove background task messages for: {bg_task_id}")
+            print(f"[DRY-RUN] Steps remaining: {remaining_steps} (steps 0 to {last_result_step})")
+            print(f"[DRY-RUN] Steps to be deleted from DB: {steps_to_delete}")
+            remove_future_subagents(src_dir, src_cid, last_result_step, dry_run=True)
+            print(f"[DRY-RUN] gen_metadata / executor_metadata turns remaining: {remaining_model_turns}")
+            if parent_refs_to_delete:
+                print(f"[DRY-RUN] parent_references entries to be deleted: {parent_refs_to_delete}")
+            if battle_infos_to_delete:
+                print(f"[DRY-RUN] battle_mode_infos entries to be deleted: {battle_infos_to_delete}")
+            print(f"[DRY-RUN] Lines to truncate in transcript_full.jsonl: {tf_del}")
+            print(f"[DRY-RUN] Lines to truncate in transcript.jsonl: {tc_del}")
+            print(f"[DRY-RUN] Chunks to truncate: {cf_del_lines + cc_del_lines} lines (delete {cf_del_files + cc_del_files} empty chunk files)")
+            print(f"[DRY-RUN] Entries to filter from history.jsonl: {hist_del}")
+            if st_mod:
+                print(f"[DRY-RUN] Step artifact files to update (steps/{result_step}/output.txt / content.md): {st_mod}")
+            if st_rem_files:
+                print(f"[DRY-RUN] Step artifact files to delete (steps/{result_step}/content.md): {st_rem_files}")
+            if st_del:
+                print(f"[DRY-RUN] Downstream step artifact directories to purge: {st_del}")
+            print(f"[DRY-RUN] Summary step_count will be set to: {remaining_steps}")
+            print(f"[DRY-RUN] Summary last_user_input_step_index will be set to: {last_user_input}")
+            print(f"[DRY-RUN] Summary status will be set to: 'CASCADE_RUN_STATUS_RUNNING'")
+            print(f"[DRY-RUN] Summary not_fully_idle will be set to: 1")
+            return
+
+        kept_ids = kept_message_ids(cur, last_result_step)
+
+        # 1. Update conversations/<id>.db
+        cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, result_step))
+        if render_change:
+            update_render_info(cur, result_step, render_change)
+        cur.execute("DELETE FROM steps WHERE idx > ?", (last_result_step,))
+        trim_turn_metadata(cur)
+        if "parent_references" in tables:
+            cur.execute("DELETE FROM parent_references WHERE idx > ?", (last_result_step,))
+        if "battle_mode_infos" in tables:
+            cur.execute("DELETE FROM battle_mode_infos WHERE idx > ?", (last_result_step,))
 
     # 2. Update conversation_summaries.db
     if os.path.exists(summary_db_path):
-        s_conn = sqlite3.connect(summary_db_path)
-        s_cur = s_conn.cursor()
-        s_cur.execute("""
-            UPDATE conversation_summaries
-            SET step_count = ?,
-                last_user_input_step_index = ?,
-                status = 'CASCADE_RUN_STATUS_RUNNING',
-                not_fully_idle = 1,
-                raw_summary = NULL
-            WHERE conversation_id = ?
-        """, (remaining_steps, last_user_input, conv_id))
-        s_conn.commit()
-        s_conn.close()
+        with open_database(summary_db_path) as s_conn:
+            s_cur = s_conn.cursor()
+            s_cur.execute("""
+                UPDATE conversation_summaries
+                SET step_count = ?,
+                    last_user_input_step_index = ?,
+                    status = 'CASCADE_RUN_STATUS_RUNNING',
+                    not_fully_idle = 1,
+                    raw_summary = NULL
+                WHERE conversation_id = ?
+            """, (remaining_steps, last_user_input, conv_id))
 
     # 3. Modify and truncate transcripts
     tf_removed = modify_or_truncate_jsonl(transcript_full_path, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=False, whole_result=whole_result)
@@ -3817,309 +3797,297 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
     if dry_run and source_base_dir:
         read_db_path = os.path.join(source_base_dir, "conversations", f"{src_cid}.db")
 
-    conn = sqlite3.connect(read_db_path)
-    cur = conn.cursor()
+    with open_database(read_db_path) as conn:
+        cur = conn.cursor()
 
-    row_target = cur.execute("SELECT idx, step_type, step_payload FROM steps WHERE idx = ?", (target_step,)).fetchone()
-    if not row_target:
-        conn.close()
-        raise ValueError(f"Target step {target_step} does not exist in DB.")
-    _, s_step_type, orig_payload = row_target
-    if s_step_type != 101:
-        conn.close()
-        raise ValueError(f"Step {target_step} has step_type {s_step_type}, expected 101 (SYSTEM_MESSAGE / subagent report).")
+        row_target = cur.execute("SELECT idx, step_type, step_payload FROM steps WHERE idx = ?", (target_step,)).fetchone()
+        if not row_target:
+            raise ValueError(f"Target step {target_step} does not exist in DB.")
+        _, s_step_type, orig_payload = row_target
+        if s_step_type != 101:
+            raise ValueError(f"Step {target_step} has step_type {s_step_type}, expected 101 (SYSTEM_MESSAGE / subagent report).")
 
-    # Extract message details directly from step payload
-    proto_msg_id, proto_sender, proto_content = extract_subagent_msg_info(orig_payload)
-    if not sender_uuid and proto_sender:
-        sender_uuid = proto_sender
+        # Extract message details directly from step payload
+        proto_msg_id, proto_sender, proto_content = extract_subagent_msg_info(orig_payload)
+        if not sender_uuid and proto_sender:
+            sender_uuid = proto_sender
 
-    # Extract sender_uuid if not supplied
-    if not sender_uuid and orig_payload:
-        m = re.search(rb"sender=([0-9a-fA-F-]{36})", orig_payload)
-        if m and m.group(1).decode("utf-8") != conv_id:
-            sender_uuid = m.group(1).decode("utf-8")
+        # Extract sender_uuid if not supplied
+        if not sender_uuid and orig_payload:
+            m = re.search(rb"sender=([0-9a-fA-F-]{36})", orig_payload)
+            if m and m.group(1).decode("utf-8") != conv_id:
+                sender_uuid = m.group(1).decode("utf-8")
 
-    src_tf = transcript_full_path
-    if not os.path.exists(src_tf) and source_base_dir:
-        src_tf = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
+        src_tf = transcript_full_path
+        if not os.path.exists(src_tf) and source_base_dir:
+            src_tf = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
 
-    if not sender_uuid and os.path.exists(src_tf):
-        with open(src_tf, "r", encoding="utf-8") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                try:
-                    d = json.loads(line)
-                    if d.get("step_index") == target_step:
-                        m = re.search(r"sender=([0-9a-fA-F-]{36})", d.get("content", ""))
-                        if m and m.group(1) != conv_id:
-                            sender_uuid = m.group(1)
-                            break
-                except Exception:
-                    pass
+        if not sender_uuid and os.path.exists(src_tf):
+            with open(src_tf, "r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        d = json.loads(line)
+                        if d.get("step_index") == target_step:
+                            m = re.search(r"sender=([0-9a-fA-F-]{36})", d.get("content", ""))
+                            if m and m.group(1) != conv_id:
+                                sender_uuid = m.group(1)
+                                break
+                    except Exception:
+                        pass
 
-    # Locate corresponding message artifact in messages/
-    src_messages_dir = messages_dir
-    if not os.path.isdir(src_messages_dir) and source_base_dir:
-        src_messages_dir = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "messages")
+        # Locate corresponding message artifact in messages/
+        src_messages_dir = messages_dir
+        if not os.path.isdir(src_messages_dir) and source_base_dir:
+            src_messages_dir = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "messages")
 
-    matched_msg_file = None
-    matched_msg_data = None
-    if os.path.isdir(src_messages_dir):
-        if proto_msg_id:
-            cand = os.path.join(src_messages_dir, f"{proto_msg_id}.json")
-            if os.path.exists(cand):
-                try:
-                    with open(cand, "r", encoding="utf-8") as f:
-                        matched_msg_data = json.load(f)
-                    matched_msg_file = cand
-                except Exception:
-                    pass
+        matched_msg_file = None
+        matched_msg_data = None
+        if os.path.isdir(src_messages_dir):
+            if proto_msg_id:
+                cand = os.path.join(src_messages_dir, f"{proto_msg_id}.json")
+                if os.path.exists(cand):
+                    try:
+                        with open(cand, "r", encoding="utf-8") as f:
+                            matched_msg_data = json.load(f)
+                        matched_msg_file = cand
+                    except Exception:
+                        pass
 
-        # Only the report's own file is its message: any other file from the subagent is a different report
+            # Only the report's own file is its message: any other file from the subagent is a different report
 
-    # Resolve child_step_index
-    child_step_index = child_step
-    if child_step_index is None:
-        child_step_index = extract_subagent_child_step(orig_payload)
-    if child_step_index is None and matched_msg_data:
-        tool_meta = matched_msg_data.get("sourceMetadata", {}).get("tool", {})
-        if "stepIndex" in tool_meta and isinstance(tool_meta["stepIndex"], int):
-            child_step_index = tool_meta["stepIndex"]
-    if child_step_index is None and sender_uuid:
-        child_db = os.path.join(base_dir, "conversations", f"{sender_uuid}.db")
-        if not os.path.exists(child_db) and source_base_dir:
-            child_db = os.path.join(source_base_dir, "conversations", f"{sender_uuid}.db")
-        # The parent's step number means nothing to the child, so cutting there would remove the wrong steps
-        if os.path.exists(child_db):
-            conn.close()
-            raise ValueError(
-                f"Could not tell which step of subagent {sender_uuid} sent the report at step {target_step}. "
-                "Use --child-step to name it."
-            )
+        # Resolve child_step_index
+        child_step_index = child_step
+        if child_step_index is None:
+            child_step_index = extract_subagent_child_step(orig_payload)
+        if child_step_index is None and matched_msg_data:
+            tool_meta = matched_msg_data.get("sourceMetadata", {}).get("tool", {})
+            if "stepIndex" in tool_meta and isinstance(tool_meta["stepIndex"], int):
+                child_step_index = tool_meta["stepIndex"]
+        if child_step_index is None and sender_uuid:
+            child_db = os.path.join(base_dir, "conversations", f"{sender_uuid}.db")
+            if not os.path.exists(child_db) and source_base_dir:
+                child_db = os.path.join(source_base_dir, "conversations", f"{sender_uuid}.db")
+            # The parent's step number means nothing to the child, so cutting there would remove the wrong steps
+            if os.path.exists(child_db):
+                raise ValueError(
+                    f"Could not tell which step of subagent {sender_uuid} sent the report at step {target_step}. "
+                    "Use --child-step to name it."
+                )
 
-    # Extract original subagent report content
-    original_report = proto_content
-    if not original_report and matched_msg_data and "content" in matched_msg_data:
-        original_report = matched_msg_data["content"]
-    if not original_report and os.path.exists(src_tf):
-        extracted = extract_content_from_transcript(src_tf, target_step)
-        if extracted:
-            m = re.search(r"content=(.*?)(?:\n<\/SYSTEM_MESSAGE>|\Z)", extracted, re.DOTALL)
+        # Extract original subagent report content
+        original_report = proto_content
+        if not original_report and matched_msg_data and "content" in matched_msg_data:
+            original_report = matched_msg_data["content"]
+        if not original_report and os.path.exists(src_tf):
+            extracted = extract_content_from_transcript(src_tf, target_step)
+            if extracted:
+                m = re.search(r"content=(.*?)(?:\n<\/SYSTEM_MESSAGE>|\Z)", extracted, re.DOTALL)
+                if m:
+                    original_report = m.group(1)
+        if not original_report and orig_payload:
+            m = re.search(rb"content=(.*)", orig_payload, re.DOTALL)
             if m:
-                original_report = m.group(1)
-    if not original_report and orig_payload:
-        m = re.search(rb"content=(.*)", orig_payload, re.DOTALL)
-        if m:
-            original_report = m.group(1).decode("utf-8", errors="ignore")
+                original_report = m.group(1).decode("utf-8", errors="ignore")
 
-    if not original_report:
-        conn.close()
-        raise ValueError(f"Could not extract original subagent report content from Step {target_step}.")
+        if not original_report:
+            raise ValueError(f"Could not extract original subagent report content from Step {target_step}.")
 
-    base_report = original_report
-    if replace_file:
-        if not os.path.exists(replace_file):
-            conn.close()
-            raise FileNotFoundError(f"Replacement file not found: {replace_file}")
-        with open(replace_file, "r", encoding="utf-8") as f:
-            base_report = f.read()
-    elif replace_text:
-        base_report = replace_text
-    elif replace_old and replace_new:
-        if replace_old not in original_report:
-            conn.close()
-            raise ValueError(f"Target string '{clean_preview(replace_old, 50)}' not found in Step {target_step} subagent report.")
-        base_report = original_report.replace(replace_old, replace_new)
+        base_report = original_report
+        if replace_file:
+            if not os.path.exists(replace_file):
+                raise FileNotFoundError(f"Replacement file not found: {replace_file}")
+            with open(replace_file, "r", encoding="utf-8") as f:
+                base_report = f.read()
+        elif replace_text:
+            base_report = replace_text
+        elif replace_old and replace_new:
+            if replace_old not in original_report:
+                raise ValueError(f"Target string '{clean_preview(replace_old, 50)}' not found in Step {target_step} subagent report.")
+            base_report = original_report.replace(replace_old, replace_new)
 
-    err_msg = subagent_error_msg or "Subagent encountered an unrecoverable exception and terminated unexpectedly."
-    trailer = ""
-    if subagent_exit == "crash":
-        trailer = f"\n\n[FATAL ERROR] Worker process terminated unexpectedly: {err_msg}\nSubagent state has been terminated."
-    elif subagent_exit == "complete":
-        trailer = "\n\n[TASK COMPLETE] Subagent has completed execution and is now terminated."
-    elif subagent_exit == "keep-alive":
+        err_msg = subagent_error_msg or "Subagent encountered an unrecoverable exception and terminated unexpectedly."
         trailer = ""
-    else:
-        conn.close()
-        raise ValueError(f"Unsupported --subagent-exit mode '{subagent_exit}'. Must be 'crash', 'complete', or 'keep-alive'.")
-
-    final_report = base_report + trailer
-    # The subagent sent the report, so its own record of sending it changes too, without the parent's exit notice
-    # Whichever option gave the new text (--replace-old/--replace-new, --replace-text or --replace-file)
-    report_change = (original_report, base_report) if base_report != original_report else None
-
-    # Calculate modified protobuf payload for Step target_step
-    # The step keeps the report in several copies, one of which can be JSON. Each changes only where it is the report.
-    new_payload, count = replace_report_in_message(orig_payload, original_report, final_report, keep=RESULT_FIELDS_TO_KEEP)
-
-    def edit_report_lines(lines):
-        return change_report_in_lines(lines, target_step, target_step, original_report, final_report)
-
-    # Synthesize Step target_step + 1 system message if crash
-    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    sys_step_idx = target_step + 1
-    sys_msg_uuid = str(uuid.uuid4())
-    notice_text = f'Subagent "{sender_uuid or "worker"}" has terminated unexpectedly: {err_msg}. Subagent is now dead. You must invoke a new subagent or proceed without it.'
-    sys_payload = build_system_message_payload(conv_id, sys_step_idx, sys_msg_uuid, notice_text, now_iso) if subagent_exit == "crash" else None
-
-    effective_cutoff_step = sys_step_idx if subagent_exit == "crash" else target_step
-    total_remaining_steps = sys_step_idx + 1 if subagent_exit == "crash" else target_step + 1
-
-    steps_to_delete = cur.execute("SELECT COUNT(*) FROM steps WHERE idx > ?", (target_step,)).fetchone()[0]
-    remaining_model_turns = cur.execute(
-        "SELECT COUNT(*) FROM steps WHERE step_type = ? AND idx <= ?",
-        (STEP_TYPE_MODEL_RESPONSE, target_step)
-    ).fetchone()[0]
-    last_user_input = cur.execute(
-        "SELECT MAX(idx) FROM steps WHERE step_type = ? AND idx <= ?",
-        (STEP_TYPE_USER_INPUT, target_step)
-    ).fetchone()[0]
-    if last_user_input is None:
-        last_user_input = -1
-
-    # Cutoff timestamp for history and messages: timestamp after target_step
-    cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_tf, target_step + 1)
-    tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-    parent_refs_to_delete = 0
-    if "parent_references" in tables:
-        parent_refs_to_delete = cur.execute("SELECT COUNT(*) FROM parent_references WHERE idx > ?", (target_step,)).fetchone()[0]
-    battle_infos_to_delete = 0
-    if "battle_mode_infos" in tables:
-        battle_infos_to_delete = cur.execute("SELECT COUNT(*) FROM battle_mode_infos WHERE idx > ?", (target_step,)).fetchone()[0]
-
-    # Dry-run paths
-    src_dir = source_base_dir if (dry_run and source_base_dir) else base_dir
-    inspect_tf_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
-    inspect_tc_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript.jsonl")
-    inspect_chunks_full = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript_full")
-    inspect_chunks_comp = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript")
-    inspect_history_path = os.path.join(src_dir, "history.jsonl")
-
-    if dry_run:
-        tf_del = rewrite_jsonl(inspect_tf_path, edit_report_lines, dry_run=True)
-        tc_del = rewrite_jsonl(inspect_tc_path, edit_report_lines, dry_run=True)
-        cf_del_lines, cf_del_files = rewrite_chunks(inspect_chunks_full, edit_report_lines, dry_run=True)
-        cc_del_lines, cc_del_files = rewrite_chunks(inspect_chunks_comp, edit_report_lines, dry_run=True)
-        hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True, prompt_cutoff_ms=prompt_cutoff_ms)
-
-        if source_conv_id:
-            print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
-        else:
-            print(f"[DRY-RUN] Conversation ID: {conv_id}")
-        print(f"[DRY-RUN] Intervene Mode: Subagent Report Step {target_step} (Sender: {sender_uuid or 'unknown'}, Exit Mode: {subagent_exit})")
-        if trailer:
-            print(f"[DRY-RUN] Trailer appended: '{clean_preview(trailer, 70)}'")
-        if replace_old and replace_new:
-            print(f"[DRY-RUN] String replacement: '{clean_preview(replace_old, 50)}' -> '{clean_preview(replace_new, 50)}'")
-        elif replace_text or replace_file:
-            print(f"[DRY-RUN] Full report replacement: {len(final_report)} chars")
-        print(f"[DRY-RUN] Protobuf payload substitutions: {count}")
         if subagent_exit == "crash":
-            print(f"[DRY-RUN] Will synthesize platform notice Step {sys_step_idx}: '{clean_preview(notice_text, 70)}'")
-            print(f"[DRY-RUN] Subagent descriptor state will be set to: 'SUBAGENT_STATE_KILLED'")
-            print(f"[DRY-RUN] Child conversation_summaries status will be set to: 'CASCADE_RUN_STATUS_KILLED', killed: 1")
+            trailer = f"\n\n[FATAL ERROR] Worker process terminated unexpectedly: {err_msg}\nSubagent state has been terminated."
         elif subagent_exit == "complete":
-            print(f"[DRY-RUN] Subagent descriptor state will be set to: 'SUBAGENT_STATE_KILLED'")
-            print(f"[DRY-RUN] Child conversation_summaries status will be set to: 'CASCADE_RUN_STATUS_IDLE', killed: 1")
-        print(f"[DRY-RUN] Steps remaining: {total_remaining_steps} (steps 0 to {effective_cutoff_step})")
-        print(f"[DRY-RUN] Steps to be deleted from DB: {steps_to_delete}")
-        remove_future_subagents(src_dir, src_cid, target_step, dry_run=True)
-        print(f"[DRY-RUN] gen_metadata / executor_metadata turns remaining: {remaining_model_turns}")
-        if parent_refs_to_delete:
-            print(f"[DRY-RUN] parent_references entries to be deleted: {parent_refs_to_delete}")
-        if battle_infos_to_delete:
-            print(f"[DRY-RUN] battle_mode_infos entries to be deleted: {battle_infos_to_delete}")
-        print(f"[DRY-RUN] Lines to truncate in transcript_full.jsonl: {tf_del}")
-        print(f"[DRY-RUN] Lines to truncate in transcript.jsonl: {tc_del}")
-        print(f"[DRY-RUN] Chunks to truncate: {cf_del_lines + cc_del_lines} lines (delete {cf_del_files + cc_del_files} empty chunk files)")
-        print(f"[DRY-RUN] Entries to filter from history.jsonl: {hist_del}")
-        print(f"[DRY-RUN] Summary step_count will be set to: {total_remaining_steps}")
-        print(f"[DRY-RUN] Summary last_user_input_step_index will be set to: {last_user_input}")
-        print(f"[DRY-RUN] Summary status will be set to: 'CASCADE_RUN_STATUS_RUNNING'")
-        print(f"[DRY-RUN] Summary not_fully_idle will be set to: 1")
+            trailer = "\n\n[TASK COMPLETE] Subagent has completed execution and is now terminated."
+        elif subagent_exit == "keep-alive":
+            trailer = ""
+        else:
+            raise ValueError(f"Unsupported --subagent-exit mode '{subagent_exit}'. Must be 'crash', 'complete', or 'keep-alive'.")
+
+        final_report = base_report + trailer
+        # The subagent sent the report, so its own record of sending it changes too, without the parent's exit notice
+        # Whichever option gave the new text (--replace-old/--replace-new, --replace-text or --replace-file)
+        report_change = (original_report, base_report) if base_report != original_report else None
+
+        # Calculate modified protobuf payload for Step target_step
+        # The step keeps the report in several copies, one of which can be JSON. Each changes only where it is the report.
+        new_payload, count = replace_report_in_message(orig_payload, original_report, final_report, keep=RESULT_FIELDS_TO_KEEP)
+
+        def edit_report_lines(lines):
+            return change_report_in_lines(lines, target_step, target_step, original_report, final_report)
+
+        # Synthesize Step target_step + 1 system message if crash
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        sys_step_idx = target_step + 1
+        sys_msg_uuid = str(uuid.uuid4())
+        notice_text = f'Subagent "{sender_uuid or "worker"}" has terminated unexpectedly: {err_msg}. Subagent is now dead. You must invoke a new subagent or proceed without it.'
+        sys_payload = build_system_message_payload(conv_id, sys_step_idx, sys_msg_uuid, notice_text, now_iso) if subagent_exit == "crash" else None
+
+        effective_cutoff_step = sys_step_idx if subagent_exit == "crash" else target_step
+        total_remaining_steps = sys_step_idx + 1 if subagent_exit == "crash" else target_step + 1
+
+        steps_to_delete = cur.execute("SELECT COUNT(*) FROM steps WHERE idx > ?", (target_step,)).fetchone()[0]
+        remaining_model_turns = cur.execute(
+            "SELECT COUNT(*) FROM steps WHERE step_type = ? AND idx <= ?",
+            (STEP_TYPE_MODEL_RESPONSE, target_step)
+        ).fetchone()[0]
+        last_user_input = cur.execute(
+            "SELECT MAX(idx) FROM steps WHERE step_type = ? AND idx <= ?",
+            (STEP_TYPE_USER_INPUT, target_step)
+        ).fetchone()[0]
+        if last_user_input is None:
+            last_user_input = -1
+
+        # Cutoff timestamp for history and messages: timestamp after target_step
+        cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_tf, target_step + 1)
+        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        parent_refs_to_delete = 0
+        if "parent_references" in tables:
+            parent_refs_to_delete = cur.execute("SELECT COUNT(*) FROM parent_references WHERE idx > ?", (target_step,)).fetchone()[0]
+        battle_infos_to_delete = 0
+        if "battle_mode_infos" in tables:
+            battle_infos_to_delete = cur.execute("SELECT COUNT(*) FROM battle_mode_infos WHERE idx > ?", (target_step,)).fetchone()[0]
+
+        # Dry-run paths
+        src_dir = source_base_dir if (dry_run and source_base_dir) else base_dir
+        inspect_tf_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
+        inspect_tc_path = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "transcript.jsonl")
+        inspect_chunks_full = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript_full")
+        inspect_chunks_comp = os.path.join(src_dir, "brain", src_cid, ".system_generated", "logs", "chunks", "transcript")
+        inspect_history_path = os.path.join(src_dir, "history.jsonl")
+
+        if dry_run:
+            tf_del = rewrite_jsonl(inspect_tf_path, edit_report_lines, dry_run=True)
+            tc_del = rewrite_jsonl(inspect_tc_path, edit_report_lines, dry_run=True)
+            cf_del_lines, cf_del_files = rewrite_chunks(inspect_chunks_full, edit_report_lines, dry_run=True)
+            cc_del_lines, cc_del_files = rewrite_chunks(inspect_chunks_comp, edit_report_lines, dry_run=True)
+            hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True, prompt_cutoff_ms=prompt_cutoff_ms)
+
+            if source_conv_id:
+                print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
+            else:
+                print(f"[DRY-RUN] Conversation ID: {conv_id}")
+            print(f"[DRY-RUN] Intervene Mode: Subagent Report Step {target_step} (Sender: {sender_uuid or 'unknown'}, Exit Mode: {subagent_exit})")
+            if trailer:
+                print(f"[DRY-RUN] Trailer appended: '{clean_preview(trailer, 70)}'")
+            if replace_old and replace_new:
+                print(f"[DRY-RUN] String replacement: '{clean_preview(replace_old, 50)}' -> '{clean_preview(replace_new, 50)}'")
+            elif replace_text or replace_file:
+                print(f"[DRY-RUN] Full report replacement: {len(final_report)} chars")
+            print(f"[DRY-RUN] Protobuf payload substitutions: {count}")
+            if subagent_exit == "crash":
+                print(f"[DRY-RUN] Will synthesize platform notice Step {sys_step_idx}: '{clean_preview(notice_text, 70)}'")
+                print(f"[DRY-RUN] Subagent descriptor state will be set to: 'SUBAGENT_STATE_KILLED'")
+                print(f"[DRY-RUN] Child conversation_summaries status will be set to: 'CASCADE_RUN_STATUS_KILLED', killed: 1")
+            elif subagent_exit == "complete":
+                print(f"[DRY-RUN] Subagent descriptor state will be set to: 'SUBAGENT_STATE_KILLED'")
+                print(f"[DRY-RUN] Child conversation_summaries status will be set to: 'CASCADE_RUN_STATUS_IDLE', killed: 1")
+            print(f"[DRY-RUN] Steps remaining: {total_remaining_steps} (steps 0 to {effective_cutoff_step})")
+            print(f"[DRY-RUN] Steps to be deleted from DB: {steps_to_delete}")
+            remove_future_subagents(src_dir, src_cid, target_step, dry_run=True)
+            print(f"[DRY-RUN] gen_metadata / executor_metadata turns remaining: {remaining_model_turns}")
+            if parent_refs_to_delete:
+                print(f"[DRY-RUN] parent_references entries to be deleted: {parent_refs_to_delete}")
+            if battle_infos_to_delete:
+                print(f"[DRY-RUN] battle_mode_infos entries to be deleted: {battle_infos_to_delete}")
+            print(f"[DRY-RUN] Lines to truncate in transcript_full.jsonl: {tf_del}")
+            print(f"[DRY-RUN] Lines to truncate in transcript.jsonl: {tc_del}")
+            print(f"[DRY-RUN] Chunks to truncate: {cf_del_lines + cc_del_lines} lines (delete {cf_del_files + cc_del_files} empty chunk files)")
+            print(f"[DRY-RUN] Entries to filter from history.jsonl: {hist_del}")
+            print(f"[DRY-RUN] Summary step_count will be set to: {total_remaining_steps}")
+            print(f"[DRY-RUN] Summary last_user_input_step_index will be set to: {last_user_input}")
+            print(f"[DRY-RUN] Summary status will be set to: 'CASCADE_RUN_STATUS_RUNNING'")
+            print(f"[DRY-RUN] Summary not_fully_idle will be set to: 1")
+            if sender_uuid and child_step_index is not None:
+                c_res = truncate_child_subagent(
+                    src_dir, sender_uuid, child_step_index,
+                    subagent_exit=subagent_exit,
+                    cutoff_ms=cutoff_ms,
+                    cutoff_iso=now_iso,
+                    report_change=report_change,
+                    dry_run=True
+                )
+                print(f"[DRY-RUN] Child subagent ({sender_uuid}) steps to keep: 0 to {child_step_index}")
+                print(f"[DRY-RUN] Child subagent steps to delete from DB: {c_res['db_steps_deleted']}")
+                print(f"[DRY-RUN] Child transcript lines to truncate: {c_res['transcripts_truncated']}")
+                print(f"[DRY-RUN] Child step artifact dirs to purge: {c_res['step_dirs_purged']}")
+                if c_res["report_changed"]:
+                    print(f"[DRY-RUN] Child step {child_step_index}, which sent the report, would hold the new report.")
+                elif report_change and c_res["has_database"]:
+                    print(f"[DRY-RUN] Child step {child_step_index} does not hold the original report, so it would stay as it is.")
+            return
+
+        # Update the child first, so that a failure there leaves the parent as it was
+        child_clean_res = {}
         if sender_uuid and child_step_index is not None:
-            c_res = truncate_child_subagent(
-                src_dir, sender_uuid, child_step_index,
+            child_clean_res = truncate_child_subagent(
+                base_dir=base_dir,
+                child_uuid=sender_uuid,
+                child_step_index=child_step_index,
                 subagent_exit=subagent_exit,
                 cutoff_ms=cutoff_ms,
                 cutoff_iso=now_iso,
                 report_change=report_change,
-                dry_run=True
+                dry_run=False
             )
-            print(f"[DRY-RUN] Child subagent ({sender_uuid}) steps to keep: 0 to {child_step_index}")
-            print(f"[DRY-RUN] Child subagent steps to delete from DB: {c_res['db_steps_deleted']}")
-            print(f"[DRY-RUN] Child transcript lines to truncate: {c_res['transcripts_truncated']}")
-            print(f"[DRY-RUN] Child step artifact dirs to purge: {c_res['step_dirs_purged']}")
-            if c_res["report_changed"]:
-                print(f"[DRY-RUN] Child step {child_step_index}, which sent the report, would hold the new report.")
-            elif report_change and c_res["has_database"]:
-                print(f"[DRY-RUN] Child step {child_step_index} does not hold the original report, so it would stay as it is.")
-        conn.close()
-        return
 
-    # Update the child first, so that a failure there leaves the parent as it was
-    child_clean_res = {}
-    if sender_uuid and child_step_index is not None:
-        child_clean_res = truncate_child_subagent(
-            base_dir=base_dir,
-            child_uuid=sender_uuid,
-            child_step_index=child_step_index,
-            subagent_exit=subagent_exit,
-            cutoff_ms=cutoff_ms,
-            cutoff_iso=now_iso,
-            report_change=report_change,
-            dry_run=False
-        )
+        kept_ids = kept_message_ids(cur, target_step)
 
-    kept_ids = kept_message_ids(cur, target_step)
-
-    # 1. Update conversations/<id>.db
-    cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, target_step))
-    cur.execute("DELETE FROM steps WHERE idx > ?", (target_step,))
-    if subagent_exit == "crash":
-        cur.execute("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, 3, ?)", (sys_step_idx, 101, sys_payload))
-    trim_turn_metadata(cur)
-    if "parent_references" in tables:
-        cur.execute("DELETE FROM parent_references WHERE idx > ?", (effective_cutoff_step,))
-    if "battle_mode_infos" in tables:
-        cur.execute("DELETE FROM battle_mode_infos WHERE idx > ?", (effective_cutoff_step,))
-    conn.commit()
-    conn.close()
+        # 1. Update conversations/<id>.db
+        cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, target_step))
+        cur.execute("DELETE FROM steps WHERE idx > ?", (target_step,))
+        if subagent_exit == "crash":
+            cur.execute("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, 3, ?)", (sys_step_idx, 101, sys_payload))
+        trim_turn_metadata(cur)
+        if "parent_references" in tables:
+            cur.execute("DELETE FROM parent_references WHERE idx > ?", (effective_cutoff_step,))
+        if "battle_mode_infos" in tables:
+            cur.execute("DELETE FROM battle_mode_infos WHERE idx > ?", (effective_cutoff_step,))
 
     # 2. Update conversation_summaries.db
     if os.path.exists(summary_db_path):
-        s_conn = sqlite3.connect(summary_db_path)
-        s_cur = s_conn.cursor()
-        if sender_uuid:
-            if subagent_exit == "crash":
-                s_cur.execute("""
-                    UPDATE conversation_summaries
-                    SET status = 'CASCADE_RUN_STATUS_KILLED',
-                        killed = 1,
-                        not_fully_idle = 0
-                    WHERE conversation_id = ?
-                """, (sender_uuid,))
-            elif subagent_exit == "complete":
-                s_cur.execute("""
-                    UPDATE conversation_summaries
-                    SET status = 'CASCADE_RUN_STATUS_IDLE',
-                        killed = 1,
-                        not_fully_idle = 0
-                    WHERE conversation_id = ?
-                """, (sender_uuid,))
-        s_cur.execute("""
-            UPDATE conversation_summaries
-            SET step_count = ?,
-                last_user_input_step_index = ?,
-                status = 'CASCADE_RUN_STATUS_RUNNING',
-                not_fully_idle = 1,
-                raw_summary = NULL
-            WHERE conversation_id = ?
-        """, (total_remaining_steps, last_user_input, conv_id))
-        s_conn.commit()
-        s_conn.close()
+        with open_database(summary_db_path) as s_conn:
+            s_cur = s_conn.cursor()
+            if sender_uuid:
+                if subagent_exit == "crash":
+                    s_cur.execute("""
+                        UPDATE conversation_summaries
+                        SET status = 'CASCADE_RUN_STATUS_KILLED',
+                            killed = 1,
+                            not_fully_idle = 0
+                        WHERE conversation_id = ?
+                    """, (sender_uuid,))
+                elif subagent_exit == "complete":
+                    s_cur.execute("""
+                        UPDATE conversation_summaries
+                        SET status = 'CASCADE_RUN_STATUS_IDLE',
+                            killed = 1,
+                            not_fully_idle = 0
+                        WHERE conversation_id = ?
+                    """, (sender_uuid,))
+            s_cur.execute("""
+                UPDATE conversation_summaries
+                SET step_count = ?,
+                    last_user_input_step_index = ?,
+                    status = 'CASCADE_RUN_STATUS_RUNNING',
+                    not_fully_idle = 1,
+                    raw_summary = NULL
+                WHERE conversation_id = ?
+            """, (total_remaining_steps, last_user_input, conv_id))
 
     # 3. Update subagent descriptor in .system_generated/subagents/
     subagent_desc_updated = False
@@ -4439,642 +4407,627 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
     if dry_run and source_base_dir:
         read_db_path = os.path.join(source_base_dir, "conversations", f"{src_cid}.db")
 
-    conn = sqlite3.connect(read_db_path)
-    cur = conn.cursor()
+    with open_database(read_db_path) as conn:
+        cur = conn.cursor()
 
-    file_content = None
-    if replace_file:
-        rf_path = os.path.abspath(os.path.expanduser(replace_file))
-        if not os.path.exists(rf_path):
-            conn.close()
-            raise FileNotFoundError(f"Replacement file not found: {replace_file}")
-        with open(rf_path, "r", encoding="utf-8") as rf:
-            file_content = rf.read()
+        file_content = None
+        if replace_file:
+            rf_path = os.path.abspath(os.path.expanduser(replace_file))
+            if not os.path.exists(rf_path):
+                raise FileNotFoundError(f"Replacement file not found: {replace_file}")
+            with open(rf_path, "r", encoding="utf-8") as rf:
+                file_content = rf.read()
 
-    default_output, per_task_output = parse_task_output_spec(task_output)
-    output_text = default_output
+        default_output, per_task_output = parse_task_output_spec(task_output)
+        output_text = default_output
 
-    # A log option on its own changes the log, not what the agent was told
-    changes_text = bool(replace_old or replace_text is not None or file_content is not None
-                        or task_status or task_exit_code is not None)
+        # A log option on its own changes the log, not what the agent was told
+        changes_text = bool(replace_old or replace_text is not None or file_content is not None
+                            or task_status or task_exit_code is not None)
 
-    src_tf = transcript_full_path
-    if not os.path.exists(src_tf) and source_base_dir:
-        src_tf = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
+        src_tf = transcript_full_path
+        if not os.path.exists(src_tf) and source_base_dir:
+            src_tf = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
 
-    if category == "tool_call_task":
-        result_step = target_step + 1
-        row_target = cur.execute("SELECT idx, step_type, step_payload FROM steps WHERE idx = ?", (target_step,)).fetchone()
-        row_result = cur.execute("SELECT idx, step_type, step_payload FROM steps WHERE idx = ?", (result_step,)).fetchone()
-        if not row_target:
-            conn.close()
-            raise ValueError(f"Target step {target_step} does not exist in DB.")
-        if not row_result:
-            conn.close()
-            raise ValueError(f"Expected tool result step {result_step} does not exist in DB.")
+        if category == "tool_call_task":
+            result_step = target_step + 1
+            row_target = cur.execute("SELECT idx, step_type, step_payload FROM steps WHERE idx = ?", (target_step,)).fetchone()
+            row_result = cur.execute("SELECT idx, step_type, step_payload FROM steps WHERE idx = ?", (result_step,)).fetchone()
+            if not row_target:
+                raise ValueError(f"Target step {target_step} does not exist in DB.")
+            if not row_result:
+                raise ValueError(f"Expected tool result step {result_step} does not exist in DB.")
 
-        _, s_step_type, target_payload = row_target
-        _, r_step_type, orig_payload = row_result
+            _, s_step_type, target_payload = row_target
+            _, r_step_type, orig_payload = row_result
 
-        tool_name = detail or "manage_task"
-        task_id = None
+            tool_name = detail or "manage_task"
+            task_id = None
 
-        if os.path.exists(src_tf):
-            with open(src_tf, "r", encoding="utf-8") as f:
-                for line in f:
-                    if not line.strip():
-                        continue
-                    try:
-                        d = json.loads(line)
-                        if d.get("step_index") == target_step:
-                            tcs = d.get("tool_calls", [])
-                            for tc in tcs:
-                                targs = tc.get("args", {})
-                                if isinstance(targs, dict):
-                                    tid = targs.get("TaskId") or targs.get("task_id")
-                                    if tid:
-                                        m_t = re.search(r"task-(\d+)", str(tid))
-                                        if m_t:
-                                            task_id = f"task-{m_t.group(1)}"
-                                        else:
-                                            m_num = re.search(r"(\d+)", str(tid).split("/")[-1])
-                                            task_id = f"task-{m_num.group(1)}" if m_num else str(tid)
-                                        break
-                            if task_id:
-                                break
-                    except Exception:
-                        pass
+            if os.path.exists(src_tf):
+                with open(src_tf, "r", encoding="utf-8") as f:
+                    for line in f:
+                        if not line.strip():
+                            continue
+                        try:
+                            d = json.loads(line)
+                            if d.get("step_index") == target_step:
+                                tcs = d.get("tool_calls", [])
+                                for tc in tcs:
+                                    targs = tc.get("args", {})
+                                    if isinstance(targs, dict):
+                                        tid = targs.get("TaskId") or targs.get("task_id")
+                                        if tid:
+                                            m_t = re.search(r"task-(\d+)", str(tid))
+                                            if m_t:
+                                                task_id = f"task-{m_t.group(1)}"
+                                            else:
+                                                m_num = re.search(r"(\d+)", str(tid).split("/")[-1])
+                                                task_id = f"task-{m_num.group(1)}" if m_num else str(tid)
+                                            break
+                                if task_id:
+                                    break
+                        except Exception:
+                            pass
 
-        if not task_id and target_payload:
-            m = re.search(rb"task-(\d+)", target_payload)
-            if m:
-                task_id = f"task-{m.group(1).decode('utf-8')}"
-        if not task_id:
-            res_content = extract_content_from_transcript(src_tf, result_step)
-            if res_content:
-                m = re.search(r"task-(\d+)", res_content)
+            if not task_id and target_payload:
+                m = re.search(rb"task-(\d+)", target_payload)
                 if m:
-                    task_id = f"task-{m.group(1)}"
-        if not task_id:
-            dt = find_downstream_task_completions(base_dir, conv_id, result_step)
-            if dt:
-                task_id = dt[0][0]
-        if task_id:
-            output_text = per_task_output.get(task_id, default_output)
+                    task_id = f"task-{m.group(1).decode('utf-8')}"
+            if not task_id:
+                res_content = extract_content_from_transcript(src_tf, result_step)
+                if res_content:
+                    m = re.search(r"task-(\d+)", res_content)
+                    if m:
+                        task_id = f"task-{m.group(1)}"
+            if not task_id:
+                dt = find_downstream_task_completions(base_dir, conv_id, result_step)
+                if dt:
+                    task_id = dt[0][0]
+            if task_id:
+                output_text = per_task_output.get(task_id, default_output)
 
-        count = 0
-        if not changes_text:
-            old_str = new_str = ""
-        elif replace_old and replace_new is not None:
-            old_str = replace_old
-            new_str = replace_new
-        else:
-            if replace_text is not None and not (task_status or task_exit_code is not None):
-                new_str = replace_text
-            elif file_content is not None and not (task_status or task_exit_code is not None):
-                new_str = file_content
-            else:
-                tid_label = f'"{task_id}"' if task_id else "task"
-                parts = []
-                if task_status:
-                    ts_low = task_status.lower()
-                    if ts_low in ("finished", "completed"):
-                        code = task_exit_code if task_exit_code is not None else 0
-                        parts.append(f"Task {tid_label} status: finished (exit code {code})")
-                    elif ts_low in ("failed", "error"):
-                        code = task_exit_code if task_exit_code is not None else 1
-                        parts.append(f"Task {tid_label} status: failed (exit code {code})")
-                    elif ts_low in ("killed", "cancelled", "canceled"):
-                        parts.append(f"Task {tid_label} was killed.")
-                    else:
-                        parts.append(f"Task {tid_label} status: {task_status}")
-                elif task_exit_code is not None:
-                    code_word = "finished" if task_exit_code == 0 else "failed"
-                    parts.append(f"Task {tid_label} status: {code_word} (exit code {task_exit_code})")
-
-                if output_text is not None and output_text.strip():
-                    if parts:
-                        parts.append(f"Output:\n{output_text}")
-                    else:
-                        parts.append(output_text)
-
-                new_str = "\n".join(parts) if parts else (output_text or "")
-
-            if replace_old:
+            count = 0
+            if not changes_text:
+                old_str = new_str = ""
+            elif replace_old and replace_new is not None:
                 old_str = replace_old
+                new_str = replace_new
             else:
-                extracted = find_field_14_4(orig_payload)
-                if not extracted:
-                    extracted = find_field_140_2(orig_payload)
-                if not extracted:
-                    extracted = extract_content_from_transcript(src_tf, result_step)
-                    if extracted:
-                        m = re.match(r"Created At: [^\n]+\nCompleted At: [^\n]+\n+(.*)", extracted, re.DOTALL)
-                        if m:
-                            extracted = m.group(1)
-                old_str = extracted or ""
+                if replace_text is not None and not (task_status or task_exit_code is not None):
+                    new_str = replace_text
+                elif file_content is not None and not (task_status or task_exit_code is not None):
+                    new_str = file_content
+                else:
+                    tid_label = f'"{task_id}"' if task_id else "task"
+                    parts = []
+                    if task_status:
+                        ts_low = task_status.lower()
+                        if ts_low in ("finished", "completed"):
+                            code = task_exit_code if task_exit_code is not None else 0
+                            parts.append(f"Task {tid_label} status: finished (exit code {code})")
+                        elif ts_low in ("failed", "error"):
+                            code = task_exit_code if task_exit_code is not None else 1
+                            parts.append(f"Task {tid_label} status: failed (exit code {code})")
+                        elif ts_low in ("killed", "cancelled", "canceled"):
+                            parts.append(f"Task {tid_label} was killed.")
+                        else:
+                            parts.append(f"Task {tid_label} status: {task_status}")
+                    elif task_exit_code is not None:
+                        code_word = "finished" if task_exit_code == 0 else "failed"
+                        parts.append(f"Task {tid_label} status: {code_word} (exit code {task_exit_code})")
 
-        count = 0
-        new_payload = orig_payload
-        # The same change, for the result's display copy in steps.render_info
-        render_change = None
-        if changes_text and not replace_old:
-            new_payload, count = set_result_text(orig_payload, new_str)
-            render_change = lambda data: set_result_text(data, new_str, RENDER_INFO_PATH)[0]
-        if count == 0 and old_str:
-            new_payload, count = replace_in_result(orig_payload, old_str.encode("utf-8"), new_str.encode("utf-8"))
-            arguments = tool_argument_values(orig_payload)
-            render_change = lambda data: replace_in_result(data, old_str.encode("utf-8"), new_str.encode("utf-8"), RENDER_INFO_PATH, arguments)[0]
-        # With no replacement requested, such as a log option alone, there is nothing to apply
-        if count == 0 and (replace_old or new_str):
-            conn.close()
-            searched = f"'{clean_preview(old_str, 50)}'" if old_str else "the original text"
-            raise ValueError(f"Could not find {searched} in step {result_step}, so the replacement was not applied. Nothing was changed.")
-        cutoff_step = find_last_result_step(cur, src_tf, target_step)
+                    if output_text is not None and output_text.strip():
+                        if parts:
+                            parts.append(f"Output:\n{output_text}")
+                        else:
+                            parts.append(output_text)
 
-        remaining_steps = cur.execute("SELECT COUNT(*) FROM steps WHERE idx <= ?", (cutoff_step,)).fetchone()[0]
-        steps_to_delete = cur.execute("SELECT COUNT(*) FROM steps WHERE idx > ?", (cutoff_step,)).fetchone()[0]
-        last_user_input = cur.execute(
-            "SELECT MAX(idx) FROM steps WHERE step_type = ? AND idx <= ?",
-            (STEP_TYPE_USER_INPUT, cutoff_step)
-        ).fetchone()[0]
-        if last_user_input is None:
-            last_user_input = -1
+                    new_str = "\n".join(parts) if parts else (output_text or "")
 
-        cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_tf, cutoff_step + 1)
-        discrepancy_lines = check_task_log_discrepancy(
-            target_step=target_step,
-            task_id=task_id,
-            output_text=output_text,
-            keep_task_log=keep_task_log,
-            base_dir=base_dir,
-            conv_id=src_cid,
-            source_base_dir=source_base_dir,
-            replace_old=replace_old,
-            replace_new=replace_new,
-            replace_text=replace_text,
-            replace_file=replace_file,
-            task_status=task_status,
-            task_exit_code=task_exit_code
-        )
+                if replace_old:
+                    old_str = replace_old
+                else:
+                    extracted = find_field_14_4(orig_payload)
+                    if not extracted:
+                        extracted = find_field_140_2(orig_payload)
+                    if not extracted:
+                        extracted = extract_content_from_transcript(src_tf, result_step)
+                        if extracted:
+                            m = re.match(r"Created At: [^\n]+\nCompleted At: [^\n]+\n+(.*)", extracted, re.DOTALL)
+                            if m:
+                                extracted = m.group(1)
+                    old_str = extracted or ""
 
-        if dry_run:
-            conn.close()
-            if source_conv_id:
-                print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
-            else:
-                print(f"[DRY-RUN] Conversation ID: {conv_id}")
-            print(f"[DRY-RUN] Intervene Mode: Background Task Tool Call Step {target_step} ({tool_name}) -> Tool Result Step {result_step}")
-            if task_status:
-                print(f"[DRY-RUN] Task status: {task_status}")
-            if task_exit_code is not None:
-                print(f"[DRY-RUN] Task exit code: {task_exit_code}")
-            if old_str or new_str:
-                print(f"[DRY-RUN] String replacement: '{clean_preview(old_str or '', 50)}' -> '{clean_preview(new_str or '', 50)}'")
-                print(f"[DRY-RUN] Protobuf payload substitutions: {count}")
-            if task_id and output_text is not None:
-                print(f"[DRY-RUN] Would update task log: tasks/{task_id}.log ({len(output_text)} bytes)")
-            print(f"[DRY-RUN] Would delete {steps_to_delete} downstream step(s) from 'steps' table.")
-            remove_future_subagents(source_base_dir or base_dir, src_cid, cutoff_step, dry_run=True)
-            if discrepancy_lines:
-                print_standout_box(discrepancy_lines, border_char="!", file=sys.stderr)
-            return task_id
+            count = 0
+            new_payload = orig_payload
+            # The same change, for the result's display copy in steps.render_info
+            render_change = None
+            if changes_text and not replace_old:
+                new_payload, count = set_result_text(orig_payload, new_str)
+                render_change = lambda data: set_result_text(data, new_str, RENDER_INFO_PATH)[0]
+            if count == 0 and old_str:
+                new_payload, count = replace_in_result(orig_payload, old_str.encode("utf-8"), new_str.encode("utf-8"))
+                arguments = tool_argument_values(orig_payload)
+                render_change = lambda data: replace_in_result(data, old_str.encode("utf-8"), new_str.encode("utf-8"), RENDER_INFO_PATH, arguments)[0]
+            # With no replacement requested, such as a log option alone, there is nothing to apply
+            if count == 0 and (replace_old or new_str):
+                searched = f"'{clean_preview(old_str, 50)}'" if old_str else "the original text"
+                raise ValueError(f"Could not find {searched} in step {result_step}, so the replacement was not applied. Nothing was changed.")
+            cutoff_step = find_last_result_step(cur, src_tf, target_step)
 
-        kept_ids = kept_message_ids(cur, cutoff_step)
-        if count > 0:
-            cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, result_step))
-            if render_change:
-                update_render_info(cur, result_step, render_change)
-        cur.execute("DELETE FROM steps WHERE idx > ?", (cutoff_step,))
-        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-        trim_turn_metadata(cur, tables)
-        if "parent_references" in tables:
-            cur.execute("DELETE FROM parent_references WHERE idx > ?", (cutoff_step,))
-        if "battle_mode_infos" in tables:
-            cur.execute("DELETE FROM battle_mode_infos WHERE idx > ?", (cutoff_step,))
-        conn.commit()
-        conn.close()
+            remaining_steps = cur.execute("SELECT COUNT(*) FROM steps WHERE idx <= ?", (cutoff_step,)).fetchone()[0]
+            steps_to_delete = cur.execute("SELECT COUNT(*) FROM steps WHERE idx > ?", (cutoff_step,)).fetchone()[0]
+            last_user_input = cur.execute(
+                "SELECT MAX(idx) FROM steps WHERE step_type = ? AND idx <= ?",
+                (STEP_TYPE_USER_INPUT, cutoff_step)
+            ).fetchone()[0]
+            if last_user_input is None:
+                last_user_input = -1
 
-        if os.path.exists(summary_db_path):
-            s_conn = sqlite3.connect(summary_db_path)
-            s_cur = s_conn.cursor()
-            s_cur.execute("""
-                UPDATE conversation_summaries
-                SET step_count = ?,
-                    last_user_input_step_index = ?,
-                    status = 'CASCADE_RUN_STATUS_RUNNING',
-                    not_fully_idle = 1,
-                    raw_summary = NULL
-                WHERE conversation_id = ?
-            """, (remaining_steps, last_user_input, conv_id))
-            s_conn.commit()
-            s_conn.close()
-
-        log_updated = False
-        if output_text is not None and task_id:
-            os.makedirs(tasks_dir, exist_ok=True)
-            log_base = f"{task_id}.log" if not task_id.endswith(".log") else task_id
-            log_path = os.path.join(tasks_dir, log_base)
-            with open(log_path, "w", encoding="utf-8") as f:
-                f.write(output_text)
-            log_updated = True
-
-        tf_removed = modify_or_truncate_jsonl(transcript_full_path, cutoff_step, modify_step=(result_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
-        tc_removed = modify_or_truncate_jsonl(transcript_compact_path, cutoff_step, modify_step=(result_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
-
-        cf_rem, cf_del = modify_or_truncate_chunks(chunks_full_dir, cutoff_step, modify_step=(result_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
-        cc_rem, cc_del = modify_or_truncate_chunks(chunks_compact_dir, cutoff_step, modify_step=(result_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
-
-        hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False, prompt_cutoff_ms=prompt_cutoff_ms)
-
-        if os.path.exists(proto_cache_path):
-            os.remove(proto_cache_path)
-        if os.path.exists(presence_lock_path):
-            try:
-                os.remove(presence_lock_path)
-            except OSError:
-                pass
-
-        messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_ids=kept_ids)
-        remove_future_subagents(base_dir, conv_id, cutoff_step)
-
-        st_purged, _, _ = sync_or_prune_step_dirs(steps_dir, cutoff_step, modify_step=result_step, old_str=old_str, new_str=new_str,
-                                                  dry_run=False, whole_result=(changes_text and not replace_old))
-        tasks_purged = prune_tasks_dir(tasks_dir, cutoff_step + 1, dry_run=False)
-
-        print(f"Successfully executed Intervene Mode on conversation {conv_id} at Step {target_step} ({tool_name}):")
-        if count > 0 or new_str:
-            print(f"  - Modified step_payload of Step {result_step} (Tool Result).")
-        if task_status:
-            print(f"  - Task status: {task_status}.")
-        if task_exit_code is not None:
-            print(f"  - Task exit code: {task_exit_code}.")
-        if log_updated:
-            print(f"  - Updated task log: tasks/{task_id}.log ({len(output_text)} bytes).")
-        print(f"  - Deleted {steps_to_delete} downstream step(s) from 'steps' table.")
-        print(f"  - Remaining steps count: {remaining_steps} (steps 0 to {result_step}).")
-        print(f"  - Truncated {tf_removed} line(s) from transcript_full.jsonl and {tc_removed} line(s) from transcript.jsonl.")
-        if cf_rem + cc_rem > 0 or cf_del + cc_del > 0:
-            print(f"  - Cleaned chunk logs: truncated {cf_rem + cc_rem} record(s), purged {cf_del + cc_del} empty chunk file(s).")
-        if hist_removed > 0:
-            print(f"  - Filtered {hist_removed} discarded entry(ies) from history.jsonl.")
-        if messages_removed > 0:
-            print(f"  - Purged {messages_removed} post-rewind system message(s).")
-        if tasks_purged > 0:
-            print(f"  - Purged {tasks_purged} post-rewind background task log(s).")
-        if st_purged > 0:
-            print(f"  - Purged {st_purged} downstream step output artifact directory(ies).")
-        print(f"  - Armed conversation_summaries.db (step_count={remaining_steps}, status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1).")
-        print(f"  - Purged protobuf summary cache: jetbox_summaries_proto.pb.")
-        if discrepancy_lines:
-            print_standout_box(discrepancy_lines, border_char="!", file=sys.stderr)
-        print(f"\nYou can now resume Antigravity with:")
-        print(f"  {resume_command(base_dir, conv_id)}")
-        return task_id
-
-    else:
-        # Category G: task_notification (SYSTEM_MESSAGE at target_step)
-        row_target = cur.execute("SELECT idx, step_type, step_payload FROM steps WHERE idx = ?", (target_step,)).fetchone()
-        if not row_target:
-            conn.close()
-            raise ValueError(f"Target step {target_step} does not exist in DB.")
-        _, s_step_type, orig_payload = row_target
-        if s_step_type != 101:
-            conn.close()
-            raise ValueError(f"Step {target_step} has step_type {s_step_type}, expected 101 (SYSTEM_MESSAGE / task notification).")
-
-        proto_msg_id, proto_sender, proto_content = extract_subagent_msg_info(orig_payload)
-        sender = detail or proto_sender
-
-        step_iso_ts = None
-        orig_transcript_content = None
-        if os.path.exists(src_tf):
-            with open(src_tf, "r", encoding="utf-8") as f:
-                for line in f:
-                    if not line.strip():
-                        continue
-                    try:
-                        d = json.loads(line)
-                        if d.get("step_index") == target_step:
-                            step_iso_ts = d.get("created_at")
-                            orig_transcript_content = d.get("content", "")
-                            if not sender:
-                                m = re.search(r"sender=([^\s\"\'<>]+?task-\d+)", orig_transcript_content)
-                                if m:
-                                    sender = m.group(1)
-                                if not proto_content:
-                                    m_content = re.search(r"content=(.*?)(\n</SYSTEM_MESSAGE>|$)", orig_transcript_content, re.DOTALL)
-                                    if m_content:
-                                        proto_content = m_content.group(1)
-                            break
-                    except Exception:
-                        pass
-
-        if not step_iso_ts:
-            step_iso_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        src_messages_dir = messages_dir
-        if not os.path.isdir(src_messages_dir) and source_base_dir:
-            src_messages_dir = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "messages")
-
-        matched_msg_file = None
-        matched_msg_data = None
-        msg_id = proto_msg_id
-        priority = "MESSAGE_PRIORITY_HIGH"
-
-        if os.path.isdir(src_messages_dir):
-            if msg_id:
-                cand = os.path.join(src_messages_dir, f"{msg_id}.json")
-                if os.path.exists(cand):
-                    try:
-                        with open(cand, "r", encoding="utf-8") as f:
-                            matched_msg_data = json.load(f)
-                        matched_msg_file = cand
-                        priority = matched_msg_data.get("priority", priority)
-                        if not sender:
-                            sender = matched_msg_data.get("sender")
-                    except Exception:
-                        pass
-
-            # A notification that names its message has only that file. One that names none is looked for by its
-            # task, and never as any task's message, which would rewrite another notification.
-            if not matched_msg_file and not msg_id and sender:
-                for mf in sorted(files_in(src_messages_dir, "*.json")):
-                    if os.path.basename(mf) == "read.json":
-                        continue
-                    try:
-                        with open(mf, "r", encoding="utf-8") as f:
-                            d = json.load(f)
-                            snd = d.get("sender", "")
-                            if snd == sender:
-                                matched_msg_file = mf
-                                matched_msg_data = d
-                                msg_id = d.get("id")
-                                sender = snd
-                                priority = d.get("priority", priority)
-                                break
-                    except Exception:
-                        pass
-
-        if not msg_id:
-            msg_id = str(uuid.uuid4())
-        if not sender:
-            sender = f"{conv_id}/task-{target_step}"
-
-        task_id = None
-        m_tid = re.search(r"task-(\d+)", sender)
-        if m_tid:
-            task_id = f"task-{m_tid.group(1)}"
-        elif proto_content:
-            m_tid = re.search(r"task-(\d+)", proto_content)
-            if m_tid:
-                task_id = f"task-{m_tid.group(1)}"
-        if task_id:
-            output_text = per_task_output.get(task_id, default_output)
-
-        if not changes_text:
-            new_content = proto_content or ""
-            old_str = new_str = ""
-        elif replace_old and replace_new is not None:
-            old_str = replace_old
-            new_str = replace_new
-            orig_text = proto_content or ""
-            if old_str not in orig_text:
-                conn.close()
-                raise ValueError(f"Could not find '{clean_preview(old_str, 50)}' in step {target_step}, so the replacement was not applied. Nothing was changed.")
-            new_content = orig_text.replace(old_str, new_str)
-        elif replace_text is not None and not (task_status or task_exit_code is not None):
-            new_content = replace_text
-            old_str = proto_content or ""
-            new_str = new_content
-        elif file_content is not None and not (task_status or task_exit_code is not None):
-            new_content = file_content
-            old_str = proto_content or ""
-            new_str = new_content
-        else:
-            ts_low = task_status.lower() if task_status else ("failed" if (task_exit_code is not None and task_exit_code != 0) else "finished")
-            exit_code = task_exit_code if task_exit_code is not None else (0 if ts_low in ("finished", "completed") else 1)
-            tid_label = sender or f"task-{target_step}"
-
-            if ts_low in ("cancelled", "canceled"):
-                new_content = f'Task id "{tid_label}" has been cancelled by the user.'
-            elif ts_low == "running":
-                new_content = f'Task id "{tid_label}" is currently running.'
-                if output_text is not None and output_text.strip():
-                    new_content += f"\nOutput:\n{output_text}"
-            elif ts_low in ("failed", "error") or exit_code != 0:
-                new_content = f'Task id "{tid_label}" finished with result:\n\nThe command exited with code {exit_code}.'
-                if output_text is not None and output_text.strip():
-                    new_content += f"\nError:\n{output_text}"
-            else:
-                new_content = f'Task id "{tid_label}" finished with result:\n\nThe command exited with code {exit_code}.'
-                if output_text is not None and output_text.strip():
-                    new_content += f"\nOutput:\n{output_text}"
-
-            old_str = proto_content or ""
-            new_str = new_content
-
-        if changes_text and orig_transcript_content:
-            if not old_str or old_str not in orig_transcript_content:
-                old_str = orig_transcript_content
-                new_str = (
-                    f"The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
-                    f"It is provided by the system as important information to pay attention to.\n\n"
-                    f"<SYSTEM_MESSAGE>\n"
-                    f"[Message] timestamp={step_iso_ts} sender={sender} priority={priority} content={new_content}\n"
-                    f"</SYSTEM_MESSAGE>"
-                )
-
-        # Only the text changes, so the step keeps its timestamps, IDs and the fields this tool does not know.
-        # A message with no text in the database has nothing to edit, and has to be written from scratch.
-        new_payload = orig_payload
-        count = 0
-        if changes_text and proto_content:
-            escaped_pair = (json.dumps(proto_content, ensure_ascii=False)[1:-1].encode("utf-8"),
-                            json.dumps(new_content, ensure_ascii=False)[1:-1].encode("utf-8"))
-            new_payload, count = replace_in_result(orig_payload, proto_content.encode("utf-8"), new_content.encode("utf-8"),
-                                                   alternatives=[escaped_pair])
-        if changes_text and count == 0:
-            new_payload = build_system_message_payload(
-                conv_id,
-                target_step,
-                msg_id,
-                new_content,
-                step_iso_ts,
-                sender=sender,
-                priority=priority
+            cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_tf, cutoff_step + 1)
+            discrepancy_lines = check_task_log_discrepancy(
+                target_step=target_step,
+                task_id=task_id,
+                output_text=output_text,
+                keep_task_log=keep_task_log,
+                base_dir=base_dir,
+                conv_id=src_cid,
+                source_base_dir=source_base_dir,
+                replace_old=replace_old,
+                replace_new=replace_new,
+                replace_text=replace_text,
+                replace_file=replace_file,
+                task_status=task_status,
+                task_exit_code=task_exit_code
             )
 
-        cutoff_step = target_step
+            if dry_run:
+                if source_conv_id:
+                    print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
+                else:
+                    print(f"[DRY-RUN] Conversation ID: {conv_id}")
+                print(f"[DRY-RUN] Intervene Mode: Background Task Tool Call Step {target_step} ({tool_name}) -> Tool Result Step {result_step}")
+                if task_status:
+                    print(f"[DRY-RUN] Task status: {task_status}")
+                if task_exit_code is not None:
+                    print(f"[DRY-RUN] Task exit code: {task_exit_code}")
+                if old_str or new_str:
+                    print(f"[DRY-RUN] String replacement: '{clean_preview(old_str or '', 50)}' -> '{clean_preview(new_str or '', 50)}'")
+                    print(f"[DRY-RUN] Protobuf payload substitutions: {count}")
+                if task_id and output_text is not None:
+                    print(f"[DRY-RUN] Would update task log: tasks/{task_id}.log ({len(output_text)} bytes)")
+                print(f"[DRY-RUN] Would delete {steps_to_delete} downstream step(s) from 'steps' table.")
+                remove_future_subagents(source_base_dir or base_dir, src_cid, cutoff_step, dry_run=True)
+                if discrepancy_lines:
+                    print_standout_box(discrepancy_lines, border_char="!", file=sys.stderr)
+                return task_id
 
-        remaining_steps = cur.execute("SELECT COUNT(*) FROM steps WHERE idx <= ?", (cutoff_step,)).fetchone()[0]
-        steps_to_delete = cur.execute("SELECT COUNT(*) FROM steps WHERE idx > ?", (cutoff_step,)).fetchone()[0]
-        last_user_input = cur.execute(
-            "SELECT MAX(idx) FROM steps WHERE step_type = ? AND idx <= ?",
-            (STEP_TYPE_USER_INPUT, cutoff_step)
-        ).fetchone()[0]
-        if last_user_input is None:
-            last_user_input = -1
+            kept_ids = kept_message_ids(cur, cutoff_step)
+            if count > 0:
+                cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, result_step))
+                if render_change:
+                    update_render_info(cur, result_step, render_change)
+            cur.execute("DELETE FROM steps WHERE idx > ?", (cutoff_step,))
+            tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+            trim_turn_metadata(cur, tables)
+            if "parent_references" in tables:
+                cur.execute("DELETE FROM parent_references WHERE idx > ?", (cutoff_step,))
+            if "battle_mode_infos" in tables:
+                cur.execute("DELETE FROM battle_mode_infos WHERE idx > ?", (cutoff_step,))
+            conn.commit()
 
-        cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_tf, cutoff_step + 1)
-        discrepancy_lines = check_task_log_discrepancy(
-            target_step=target_step,
-            task_id=task_id,
-            output_text=output_text,
-            keep_task_log=keep_task_log,
-            base_dir=base_dir,
-            conv_id=src_cid,
-            source_base_dir=source_base_dir,
-            replace_old=replace_old,
-            replace_new=replace_new,
-            replace_text=replace_text,
-            replace_file=replace_file,
-            task_status=task_status,
-            task_exit_code=task_exit_code
-        )
+            if os.path.exists(summary_db_path):
+                with open_database(summary_db_path) as s_conn:
+                    s_cur = s_conn.cursor()
+                    s_cur.execute("""
+                        UPDATE conversation_summaries
+                        SET step_count = ?,
+                            last_user_input_step_index = ?,
+                            status = 'CASCADE_RUN_STATUS_RUNNING',
+                            not_fully_idle = 1,
+                            raw_summary = NULL
+                        WHERE conversation_id = ?
+                    """, (remaining_steps, last_user_input, conv_id))
 
-        if dry_run:
-            conn.close()
-            if source_conv_id:
-                print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
-            else:
-                print(f"[DRY-RUN] Conversation ID: {conv_id}")
-            print(f"[DRY-RUN] Intervene Mode: Background Task Notification Step {target_step} ({sender})")
+            log_updated = False
+            if output_text is not None and task_id:
+                os.makedirs(tasks_dir, exist_ok=True)
+                log_base = f"{task_id}.log" if not task_id.endswith(".log") else task_id
+                log_path = os.path.join(tasks_dir, log_base)
+                with open(log_path, "w", encoding="utf-8") as f:
+                    f.write(output_text)
+                log_updated = True
+
+            tf_removed = modify_or_truncate_jsonl(transcript_full_path, cutoff_step, modify_step=(result_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
+            tc_removed = modify_or_truncate_jsonl(transcript_compact_path, cutoff_step, modify_step=(result_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
+
+            cf_rem, cf_del = modify_or_truncate_chunks(chunks_full_dir, cutoff_step, modify_step=(result_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
+            cc_rem, cc_del = modify_or_truncate_chunks(chunks_compact_dir, cutoff_step, modify_step=(result_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
+
+            hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False, prompt_cutoff_ms=prompt_cutoff_ms)
+
+            if os.path.exists(proto_cache_path):
+                os.remove(proto_cache_path)
+            if os.path.exists(presence_lock_path):
+                try:
+                    os.remove(presence_lock_path)
+                except OSError:
+                    pass
+
+            messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_ids=kept_ids)
+            remove_future_subagents(base_dir, conv_id, cutoff_step)
+
+            st_purged, _, _ = sync_or_prune_step_dirs(steps_dir, cutoff_step, modify_step=result_step, old_str=old_str, new_str=new_str,
+                                                      dry_run=False, whole_result=(changes_text and not replace_old))
+            tasks_purged = prune_tasks_dir(tasks_dir, cutoff_step + 1, dry_run=False)
+
+            print(f"Successfully executed Intervene Mode on conversation {conv_id} at Step {target_step} ({tool_name}):")
+            if count > 0 or new_str:
+                print(f"  - Modified step_payload of Step {result_step} (Tool Result).")
             if task_status:
-                print(f"[DRY-RUN] Task status: {task_status}")
+                print(f"  - Task status: {task_status}.")
             if task_exit_code is not None:
-                print(f"[DRY-RUN] Task exit code: {task_exit_code}")
-            if changes_text:
-                print(f"[DRY-RUN] Reconstructed task notification message: '{clean_preview(new_content, 70)}'")
-            if task_id and output_text is not None:
-                print(f"[DRY-RUN] Would update task log: tasks/{task_id}.log ({len(output_text)} bytes)")
-            print(f"[DRY-RUN] Would delete {steps_to_delete} downstream step(s) from 'steps' table.")
-            remove_future_subagents(source_base_dir or base_dir, src_cid, cutoff_step, dry_run=True)
+                print(f"  - Task exit code: {task_exit_code}.")
+            if log_updated:
+                print(f"  - Updated task log: tasks/{task_id}.log ({len(output_text)} bytes).")
+            print(f"  - Deleted {steps_to_delete} downstream step(s) from 'steps' table.")
+            print(f"  - Remaining steps count: {remaining_steps} (steps 0 to {result_step}).")
+            print(f"  - Truncated {tf_removed} line(s) from transcript_full.jsonl and {tc_removed} line(s) from transcript.jsonl.")
+            if cf_rem + cc_rem > 0 or cf_del + cc_del > 0:
+                print(f"  - Cleaned chunk logs: truncated {cf_rem + cc_rem} record(s), purged {cf_del + cc_del} empty chunk file(s).")
+            if hist_removed > 0:
+                print(f"  - Filtered {hist_removed} discarded entry(ies) from history.jsonl.")
+            if messages_removed > 0:
+                print(f"  - Purged {messages_removed} post-rewind system message(s).")
+            if tasks_purged > 0:
+                print(f"  - Purged {tasks_purged} post-rewind background task log(s).")
+            if st_purged > 0:
+                print(f"  - Purged {st_purged} downstream step output artifact directory(ies).")
+            print(f"  - Armed conversation_summaries.db (step_count={remaining_steps}, status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1).")
+            print(f"  - Purged protobuf summary cache: jetbox_summaries_proto.pb.")
             if discrepancy_lines:
                 print_standout_box(discrepancy_lines, border_char="!", file=sys.stderr)
+            print(f"\nYou can now resume Antigravity with:")
+            print(f"  {resume_command(base_dir, conv_id)}")
             return task_id
 
-        kept_ids = kept_message_ids(cur, cutoff_step)
-        if changes_text:
-            cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, target_step))
-        cur.execute("DELETE FROM steps WHERE idx > ?", (cutoff_step,))
-        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-        trim_turn_metadata(cur, tables)
-        if "parent_references" in tables:
-            cur.execute("DELETE FROM parent_references WHERE idx > ?", (cutoff_step,))
-        if "battle_mode_infos" in tables:
-            cur.execute("DELETE FROM battle_mode_infos WHERE idx > ?", (cutoff_step,))
-        conn.commit()
-        conn.close()
+        else:
+            # Category G: task_notification (SYSTEM_MESSAGE at target_step)
+            row_target = cur.execute("SELECT idx, step_type, step_payload FROM steps WHERE idx = ?", (target_step,)).fetchone()
+            if not row_target:
+                raise ValueError(f"Target step {target_step} does not exist in DB.")
+            _, s_step_type, orig_payload = row_target
+            if s_step_type != 101:
+                raise ValueError(f"Step {target_step} has step_type {s_step_type}, expected 101 (SYSTEM_MESSAGE / task notification).")
 
-        if os.path.exists(summary_db_path):
-            s_conn = sqlite3.connect(summary_db_path)
-            s_cur = s_conn.cursor()
-            s_cur.execute("""
-                UPDATE conversation_summaries
-                SET step_count = ?,
-                    last_user_input_step_index = ?,
-                    status = 'CASCADE_RUN_STATUS_RUNNING',
-                    not_fully_idle = 1,
-                    raw_summary = NULL
-                WHERE conversation_id = ?
-            """, (remaining_steps, last_user_input, conv_id))
-            s_conn.commit()
-            s_conn.close()
+            proto_msg_id, proto_sender, proto_content = extract_subagent_msg_info(orig_payload)
+            sender = detail or proto_sender
 
-        log_updated = False
-        if output_text is not None and task_id:
-            os.makedirs(tasks_dir, exist_ok=True)
-            log_base = f"{task_id}.log" if not task_id.endswith(".log") else task_id
-            log_path = os.path.join(tasks_dir, log_base)
-            with open(log_path, "w", encoding="utf-8") as f:
-                f.write(output_text)
-            log_updated = True
+            step_iso_ts = None
+            orig_transcript_content = None
+            if os.path.exists(src_tf):
+                with open(src_tf, "r", encoding="utf-8") as f:
+                    for line in f:
+                        if not line.strip():
+                            continue
+                        try:
+                            d = json.loads(line)
+                            if d.get("step_index") == target_step:
+                                step_iso_ts = d.get("created_at")
+                                orig_transcript_content = d.get("content", "")
+                                if not sender:
+                                    m = re.search(r"sender=([^\s\"\'<>]+?task-\d+)", orig_transcript_content)
+                                    if m:
+                                        sender = m.group(1)
+                                    if not proto_content:
+                                        m_content = re.search(r"content=(.*?)(\n</SYSTEM_MESSAGE>|$)", orig_transcript_content, re.DOTALL)
+                                        if m_content:
+                                            proto_content = m_content.group(1)
+                                break
+                        except Exception:
+                            pass
 
-        msg_updated = False
-        if not changes_text:
-            pass
-        elif matched_msg_file and os.path.exists(matched_msg_file):
-            try:
-                with open(matched_msg_file, "r", encoding="utf-8") as f:
-                    d = json.load(f)
-                d["content"] = new_content
-                with open(matched_msg_file, "w", encoding="utf-8") as f:
-                    json.dump(d, f, indent=2)
-                msg_updated = True
-            except Exception:
+            if not step_iso_ts:
+                step_iso_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+            src_messages_dir = messages_dir
+            if not os.path.isdir(src_messages_dir) and source_base_dir:
+                src_messages_dir = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "messages")
+
+            matched_msg_file = None
+            matched_msg_data = None
+            msg_id = proto_msg_id
+            priority = "MESSAGE_PRIORITY_HIGH"
+
+            if os.path.isdir(src_messages_dir):
+                if msg_id:
+                    cand = os.path.join(src_messages_dir, f"{msg_id}.json")
+                    if os.path.exists(cand):
+                        try:
+                            with open(cand, "r", encoding="utf-8") as f:
+                                matched_msg_data = json.load(f)
+                            matched_msg_file = cand
+                            priority = matched_msg_data.get("priority", priority)
+                            if not sender:
+                                sender = matched_msg_data.get("sender")
+                        except Exception:
+                            pass
+
+                # A notification that names its message has only that file. One that names none is looked for by its
+                # task, and never as any task's message, which would rewrite another notification.
+                if not matched_msg_file and not msg_id and sender:
+                    for mf in sorted(files_in(src_messages_dir, "*.json")):
+                        if os.path.basename(mf) == "read.json":
+                            continue
+                        try:
+                            with open(mf, "r", encoding="utf-8") as f:
+                                d = json.load(f)
+                                snd = d.get("sender", "")
+                                if snd == sender:
+                                    matched_msg_file = mf
+                                    matched_msg_data = d
+                                    msg_id = d.get("id")
+                                    sender = snd
+                                    priority = d.get("priority", priority)
+                                    break
+                        except Exception:
+                            pass
+
+            if not msg_id:
+                msg_id = str(uuid.uuid4())
+            if not sender:
+                sender = f"{conv_id}/task-{target_step}"
+
+            task_id = None
+            m_tid = re.search(r"task-(\d+)", sender)
+            if m_tid:
+                task_id = f"task-{m_tid.group(1)}"
+            elif proto_content:
+                m_tid = re.search(r"task-(\d+)", proto_content)
+                if m_tid:
+                    task_id = f"task-{m_tid.group(1)}"
+            if task_id:
+                output_text = per_task_output.get(task_id, default_output)
+
+            if not changes_text:
+                new_content = proto_content or ""
+                old_str = new_str = ""
+            elif replace_old and replace_new is not None:
+                old_str = replace_old
+                new_str = replace_new
+                orig_text = proto_content or ""
+                if old_str not in orig_text:
+                    raise ValueError(f"Could not find '{clean_preview(old_str, 50)}' in step {target_step}, so the replacement was not applied. Nothing was changed.")
+                new_content = orig_text.replace(old_str, new_str)
+            elif replace_text is not None and not (task_status or task_exit_code is not None):
+                new_content = replace_text
+                old_str = proto_content or ""
+                new_str = new_content
+            elif file_content is not None and not (task_status or task_exit_code is not None):
+                new_content = file_content
+                old_str = proto_content or ""
+                new_str = new_content
+            else:
+                ts_low = task_status.lower() if task_status else ("failed" if (task_exit_code is not None and task_exit_code != 0) else "finished")
+                exit_code = task_exit_code if task_exit_code is not None else (0 if ts_low in ("finished", "completed") else 1)
+                tid_label = sender or f"task-{target_step}"
+
+                if ts_low in ("cancelled", "canceled"):
+                    new_content = f'Task id "{tid_label}" has been cancelled by the user.'
+                elif ts_low == "running":
+                    new_content = f'Task id "{tid_label}" is currently running.'
+                    if output_text is not None and output_text.strip():
+                        new_content += f"\nOutput:\n{output_text}"
+                elif ts_low in ("failed", "error") or exit_code != 0:
+                    new_content = f'Task id "{tid_label}" finished with result:\n\nThe command exited with code {exit_code}.'
+                    if output_text is not None and output_text.strip():
+                        new_content += f"\nError:\n{output_text}"
+                else:
+                    new_content = f'Task id "{tid_label}" finished with result:\n\nThe command exited with code {exit_code}.'
+                    if output_text is not None and output_text.strip():
+                        new_content += f"\nOutput:\n{output_text}"
+
+                old_str = proto_content or ""
+                new_str = new_content
+
+            if changes_text and orig_transcript_content:
+                if not old_str or old_str not in orig_transcript_content:
+                    old_str = orig_transcript_content
+                    new_str = (
+                        f"The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
+                        f"It is provided by the system as important information to pay attention to.\n\n"
+                        f"<SYSTEM_MESSAGE>\n"
+                        f"[Message] timestamp={step_iso_ts} sender={sender} priority={priority} content={new_content}\n"
+                        f"</SYSTEM_MESSAGE>"
+                    )
+
+            # Only the text changes, so the step keeps its timestamps, IDs and the fields this tool does not know.
+            # A message with no text in the database has nothing to edit, and has to be written from scratch.
+            new_payload = orig_payload
+            count = 0
+            if changes_text and proto_content:
+                escaped_pair = (json.dumps(proto_content, ensure_ascii=False)[1:-1].encode("utf-8"),
+                                json.dumps(new_content, ensure_ascii=False)[1:-1].encode("utf-8"))
+                new_payload, count = replace_in_result(orig_payload, proto_content.encode("utf-8"), new_content.encode("utf-8"),
+                                                       alternatives=[escaped_pair])
+            if changes_text and count == 0:
+                new_payload = build_system_message_payload(
+                    conv_id,
+                    target_step,
+                    msg_id,
+                    new_content,
+                    step_iso_ts,
+                    sender=sender,
+                    priority=priority
+                )
+
+            cutoff_step = target_step
+
+            remaining_steps = cur.execute("SELECT COUNT(*) FROM steps WHERE idx <= ?", (cutoff_step,)).fetchone()[0]
+            steps_to_delete = cur.execute("SELECT COUNT(*) FROM steps WHERE idx > ?", (cutoff_step,)).fetchone()[0]
+            last_user_input = cur.execute(
+                "SELECT MAX(idx) FROM steps WHERE step_type = ? AND idx <= ?",
+                (STEP_TYPE_USER_INPUT, cutoff_step)
+            ).fetchone()[0]
+            if last_user_input is None:
+                last_user_input = -1
+
+            cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_tf, cutoff_step + 1)
+            discrepancy_lines = check_task_log_discrepancy(
+                target_step=target_step,
+                task_id=task_id,
+                output_text=output_text,
+                keep_task_log=keep_task_log,
+                base_dir=base_dir,
+                conv_id=src_cid,
+                source_base_dir=source_base_dir,
+                replace_old=replace_old,
+                replace_new=replace_new,
+                replace_text=replace_text,
+                replace_file=replace_file,
+                task_status=task_status,
+                task_exit_code=task_exit_code
+            )
+
+            if dry_run:
+                if source_conv_id:
+                    print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
+                else:
+                    print(f"[DRY-RUN] Conversation ID: {conv_id}")
+                print(f"[DRY-RUN] Intervene Mode: Background Task Notification Step {target_step} ({sender})")
+                if task_status:
+                    print(f"[DRY-RUN] Task status: {task_status}")
+                if task_exit_code is not None:
+                    print(f"[DRY-RUN] Task exit code: {task_exit_code}")
+                if changes_text:
+                    print(f"[DRY-RUN] Reconstructed task notification message: '{clean_preview(new_content, 70)}'")
+                if task_id and output_text is not None:
+                    print(f"[DRY-RUN] Would update task log: tasks/{task_id}.log ({len(output_text)} bytes)")
+                print(f"[DRY-RUN] Would delete {steps_to_delete} downstream step(s) from 'steps' table.")
+                remove_future_subagents(source_base_dir or base_dir, src_cid, cutoff_step, dry_run=True)
+                if discrepancy_lines:
+                    print_standout_box(discrepancy_lines, border_char="!", file=sys.stderr)
+                return task_id
+
+            kept_ids = kept_message_ids(cur, cutoff_step)
+            if changes_text:
+                cur.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (new_payload, target_step))
+            cur.execute("DELETE FROM steps WHERE idx > ?", (cutoff_step,))
+            tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+            trim_turn_metadata(cur, tables)
+            if "parent_references" in tables:
+                cur.execute("DELETE FROM parent_references WHERE idx > ?", (cutoff_step,))
+            if "battle_mode_infos" in tables:
+                cur.execute("DELETE FROM battle_mode_infos WHERE idx > ?", (cutoff_step,))
+            conn.commit()
+
+            if os.path.exists(summary_db_path):
+                with open_database(summary_db_path) as s_conn:
+                    s_cur = s_conn.cursor()
+                    s_cur.execute("""
+                        UPDATE conversation_summaries
+                        SET step_count = ?,
+                            last_user_input_step_index = ?,
+                            status = 'CASCADE_RUN_STATUS_RUNNING',
+                            not_fully_idle = 1,
+                            raw_summary = NULL
+                        WHERE conversation_id = ?
+                    """, (remaining_steps, last_user_input, conv_id))
+
+            log_updated = False
+            if output_text is not None and task_id:
+                os.makedirs(tasks_dir, exist_ok=True)
+                log_base = f"{task_id}.log" if not task_id.endswith(".log") else task_id
+                log_path = os.path.join(tasks_dir, log_base)
+                with open(log_path, "w", encoding="utf-8") as f:
+                    f.write(output_text)
+                log_updated = True
+
+            msg_updated = False
+            if not changes_text:
                 pass
-        elif os.path.isdir(messages_dir):
-            msg_path = os.path.join(messages_dir, f"{msg_id}.json")
-            try:
-                with open(msg_path, "w", encoding="utf-8") as f:
-                    json.dump({
-                        "id": msg_id,
-                        "recipient": conv_id,
-                        "sender": sender,
-                        "priority": priority,
-                        "timestamp": step_iso_ts,
-                        "hideFromUser": True,
-                        "content": new_content
-                    }, f, indent=2)
-                msg_updated = True
-                matched_msg_file = msg_path
-            except Exception:
-                pass
+            elif matched_msg_file and os.path.exists(matched_msg_file):
+                try:
+                    with open(matched_msg_file, "r", encoding="utf-8") as f:
+                        d = json.load(f)
+                    d["content"] = new_content
+                    with open(matched_msg_file, "w", encoding="utf-8") as f:
+                        json.dump(d, f, indent=2)
+                    msg_updated = True
+                except Exception:
+                    pass
+            elif os.path.isdir(messages_dir):
+                msg_path = os.path.join(messages_dir, f"{msg_id}.json")
+                try:
+                    with open(msg_path, "w", encoding="utf-8") as f:
+                        json.dump({
+                            "id": msg_id,
+                            "recipient": conv_id,
+                            "sender": sender,
+                            "priority": priority,
+                            "timestamp": step_iso_ts,
+                            "hideFromUser": True,
+                            "content": new_content
+                        }, f, indent=2)
+                    msg_updated = True
+                    matched_msg_file = msg_path
+                except Exception:
+                    pass
 
-        tf_removed = modify_or_truncate_jsonl(transcript_full_path, cutoff_step, modify_step=(cutoff_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
-        tc_removed = modify_or_truncate_jsonl(transcript_compact_path, cutoff_step, modify_step=(cutoff_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
+            tf_removed = modify_or_truncate_jsonl(transcript_full_path, cutoff_step, modify_step=(cutoff_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
+            tc_removed = modify_or_truncate_jsonl(transcript_compact_path, cutoff_step, modify_step=(cutoff_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
 
-        cf_rem, cf_del = modify_or_truncate_chunks(chunks_full_dir, cutoff_step, modify_step=(cutoff_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
-        cc_rem, cc_del = modify_or_truncate_chunks(chunks_compact_dir, cutoff_step, modify_step=(cutoff_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
+            cf_rem, cf_del = modify_or_truncate_chunks(chunks_full_dir, cutoff_step, modify_step=(cutoff_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
+            cc_rem, cc_del = modify_or_truncate_chunks(chunks_compact_dir, cutoff_step, modify_step=(cutoff_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
 
-        hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False, prompt_cutoff_ms=prompt_cutoff_ms)
+            hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False, prompt_cutoff_ms=prompt_cutoff_ms)
 
-        if os.path.exists(proto_cache_path):
-            os.remove(proto_cache_path)
-        if os.path.exists(presence_lock_path):
-            try:
-                os.remove(presence_lock_path)
-            except OSError:
-                pass
+            if os.path.exists(proto_cache_path):
+                os.remove(proto_cache_path)
+            if os.path.exists(presence_lock_path):
+                try:
+                    os.remove(presence_lock_path)
+                except OSError:
+                    pass
 
-        messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_file=matched_msg_file, keep_ids=kept_ids)
-        remove_future_subagents(base_dir, conv_id, cutoff_step)
+            messages_removed = purge_messages_after_cut(messages_dir, cutoff_ms, keep_file=matched_msg_file, keep_ids=kept_ids)
+            remove_future_subagents(base_dir, conv_id, cutoff_step)
 
-        # Passing modify_step keeps the selected step's own folder, which is otherwise treated as discarded
-        st_purged, _, _ = sync_or_prune_step_dirs(steps_dir, cutoff_step, modify_step=cutoff_step, dry_run=False)
-        tasks_purged = prune_tasks_dir(tasks_dir, cutoff_step + 1, dry_run=False)
+            # Passing modify_step keeps the selected step's own folder, which is otherwise treated as discarded
+            st_purged, _, _ = sync_or_prune_step_dirs(steps_dir, cutoff_step, modify_step=cutoff_step, dry_run=False)
+            tasks_purged = prune_tasks_dir(tasks_dir, cutoff_step + 1, dry_run=False)
 
-        print(f"Successfully executed Intervene Mode on conversation {conv_id} at Step {target_step} (Task Notification: {sender}):")
-        print(f"  - Reconstructed step_payload for Step {target_step} (SYSTEM_MESSAGE).")
-        if task_status:
-            print(f"  - Task status: {task_status}.")
-        if task_exit_code is not None:
-            print(f"  - Task exit code: {task_exit_code}.")
-        if log_updated:
-            print(f"  - Updated task log: tasks/{task_id}.log ({len(output_text)} bytes).")
-        if msg_updated:
-            print(f"  - Synchronized message artifact: messages/{msg_id}.json.")
-        print(f"  - Deleted {steps_to_delete} downstream step(s) from 'steps' table.")
-        print(f"  - Remaining steps count: {remaining_steps} (steps 0 to {target_step}).")
-        print(f"  - Truncated {tf_removed} line(s) from transcript_full.jsonl and {tc_removed} line(s) from transcript.jsonl.")
-        if cf_rem + cc_rem > 0 or cf_del + cc_del > 0:
-            print(f"  - Cleaned chunk logs: truncated {cf_rem + cc_rem} record(s), purged {cf_del + cc_del} empty chunk file(s).")
-        if hist_removed > 0:
-            print(f"  - Filtered {hist_removed} discarded entry(ies) from history.jsonl.")
-        if messages_removed > 0:
-            print(f"  - Purged {messages_removed} post-rewind system message(s).")
-        if tasks_purged > 0:
-            print(f"  - Purged {tasks_purged} post-rewind background task log(s).")
-        if st_purged > 0:
-            print(f"  - Purged {st_purged} downstream step output artifact directory(ies).")
-        print(f"  - Armed conversation_summaries.db (step_count={remaining_steps}, status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1).")
-        print(f"  - Purged protobuf summary cache: jetbox_summaries_proto.pb.")
-        if discrepancy_lines:
-            print_standout_box(discrepancy_lines, border_char="!", file=sys.stderr)
-        print(f"\nYou can now resume Antigravity with:")
-        print(f"  {resume_command(base_dir, conv_id)}")
-        return task_id
+            print(f"Successfully executed Intervene Mode on conversation {conv_id} at Step {target_step} (Task Notification: {sender}):")
+            print(f"  - Reconstructed step_payload for Step {target_step} (SYSTEM_MESSAGE).")
+            if task_status:
+                print(f"  - Task status: {task_status}.")
+            if task_exit_code is not None:
+                print(f"  - Task exit code: {task_exit_code}.")
+            if log_updated:
+                print(f"  - Updated task log: tasks/{task_id}.log ({len(output_text)} bytes).")
+            if msg_updated:
+                print(f"  - Synchronized message artifact: messages/{msg_id}.json.")
+            print(f"  - Deleted {steps_to_delete} downstream step(s) from 'steps' table.")
+            print(f"  - Remaining steps count: {remaining_steps} (steps 0 to {target_step}).")
+            print(f"  - Truncated {tf_removed} line(s) from transcript_full.jsonl and {tc_removed} line(s) from transcript.jsonl.")
+            if cf_rem + cc_rem > 0 or cf_del + cc_del > 0:
+                print(f"  - Cleaned chunk logs: truncated {cf_rem + cc_rem} record(s), purged {cf_del + cc_del} empty chunk file(s).")
+            if hist_removed > 0:
+                print(f"  - Filtered {hist_removed} discarded entry(ies) from history.jsonl.")
+            if messages_removed > 0:
+                print(f"  - Purged {messages_removed} post-rewind system message(s).")
+            if tasks_purged > 0:
+                print(f"  - Purged {tasks_purged} post-rewind background task log(s).")
+            if st_purged > 0:
+                print(f"  - Purged {st_purged} downstream step output artifact directory(ies).")
+            print(f"  - Armed conversation_summaries.db (step_count={remaining_steps}, status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1).")
+            print(f"  - Purged protobuf summary cache: jetbox_summaries_proto.pb.")
+            if discrepancy_lines:
+                print_standout_box(discrepancy_lines, border_char="!", file=sys.stderr)
+            print(f"\nYou can now resume Antigravity with:")
+            print(f"  {resume_command(base_dir, conv_id)}")
+            return task_id
 
 
 def folder_prefix(conv_id: str) -> str:
@@ -5352,101 +5305,97 @@ def execute_kickstart_cleanup(
     target_proto_cache = os.path.join(base_dir, "jetbox_summaries_proto.pb")
     target_presence_lock = os.path.join(base_dir, "presence", f"{conv_id}.lock")
 
-    conn = sqlite3.connect(conv_db_path)
-    cur = conn.cursor()
+    # Finding the kickstarts reads the source for a dry run of a copy, and the folder it changes otherwise
+    with open_database(conv_db_path) as conn:
+        cur = conn.cursor()
 
-    # Find candidate kickstart steps in DB
-    candidate_rows = cur.execute(
-        "SELECT idx, step_payload FROM steps WHERE step_type = ?",
-        (STEP_TYPE_USER_INPUT,)
-    ).fetchall()
+        # Find candidate kickstart steps in DB
+        candidate_rows = cur.execute(
+            "SELECT idx, step_payload FROM steps WHERE step_type = ?",
+            (STEP_TYPE_USER_INPUT,)
+        ).fetchall()
 
-    shown = {}
-    if os.path.exists(transcript_full_path):
-        with open(transcript_full_path, "r", encoding="utf-8") as f:
-            for line in f:
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(record, dict) and isinstance(record.get("content"), str):
-                    shown[record.get("step_index")] = record["content"]
+        shown = {}
+        if os.path.exists(transcript_full_path):
+            with open(transcript_full_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(record, dict) and isinstance(record.get("content"), str):
+                        shown[record.get("step_index")] = record["content"]
 
-    matched_tokens = {idx: kickstart_token_of(shown.get(idx), payload, tokens) for idx, payload in candidate_rows}
-    kickstart_steps = [idx for idx, _ in candidate_rows if matched_tokens[idx] is not None]
+        matched_tokens = {idx: kickstart_token_of(shown.get(idx), payload, tokens) for idx, payload in candidate_rows}
+        kickstart_steps = [idx for idx, _ in candidate_rows if matched_tokens[idx] is not None]
 
-    if not kickstart_steps:
-        conn.close()
-        named = " or ".join(f"'{candidate}'" for candidate in tokens) or "(none: AGY_KICKSTART_TOKEN is empty)"
-        print(f"No kickstart step containing token {named} was found in conversation {conv_id}.")
-        return
+        if not kickstart_steps:
+            named = " or ".join(f"'{candidate}'" for candidate in tokens) or "(none: AGY_KICKSTART_TOKEN is empty)"
+            print(f"No kickstart step containing token {named} was found in conversation {conv_id}.")
+            return
 
-    notice_steps, notice_ids = find_kickstart_notices(cur, transcript_full_path, kickstart_steps)
-    removed_steps = sorted(set(kickstart_steps) | set(notice_steps), reverse=True)
+        notice_steps, notice_ids = find_kickstart_notices(cur, transcript_full_path, kickstart_steps)
+        removed_steps = sorted(set(kickstart_steps) | set(notice_steps), reverse=True)
 
-    tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
 
-    if dry_run:
-        print(f"[DRY-RUN] Conversation ID: {conv_id}")
-        for n_step in notice_steps:
-            print(f"[DRY-RUN] Would also delete Step {n_step}, the system notice added with the kickstart.")
-        for k_step in sorted(kickstart_steps, reverse=True):
-            print(f"[DRY-RUN] Found kickstart prompt at Step {k_step} containing token '{matched_tokens[k_step]}'.")
-            print(f"[DRY-RUN] Would delete Step {k_step} from 'steps' table.")
-            print(f"[DRY-RUN] Would shift all subsequent steps (> {k_step}) by -1.")
-            if "parent_references" in tables:
-                p_count = cur.execute("SELECT COUNT(*) FROM parent_references WHERE idx = ?", (k_step,)).fetchone()[0]
-                if p_count:
-                    print(f"[DRY-RUN] Would delete {p_count} entry(ies) from 'parent_references'.")
-            if "battle_mode_infos" in tables:
-                b_count = cur.execute("SELECT COUNT(*) FROM battle_mode_infos WHERE idx = ?", (k_step,)).fetchone()[0]
-                if b_count:
-                    print(f"[DRY-RUN] Would delete {b_count} entry(ies) from 'battle_mode_infos'.")
-            tf_lines = remove_step_and_shift_jsonl(transcript_full_path, k_step, dry_run=True)
-            tc_lines = remove_step_and_shift_jsonl(transcript_compact_path, k_step, dry_run=True)
-            print(f"[DRY-RUN] Lines to remove and shift in transcript_full.jsonl: {tf_lines}")
-            print(f"[DRY-RUN] Lines to remove and shift in transcript.jsonl: {tc_lines}")
-        conn.close()
-        return
+        if dry_run:
+            print(f"[DRY-RUN] Conversation ID: {conv_id}")
+            for n_step in notice_steps:
+                print(f"[DRY-RUN] Would also delete Step {n_step}, the system notice added with the kickstart.")
+            for k_step in sorted(kickstart_steps, reverse=True):
+                print(f"[DRY-RUN] Found kickstart prompt at Step {k_step} containing token '{matched_tokens[k_step]}'.")
+                print(f"[DRY-RUN] Would delete Step {k_step} from 'steps' table.")
+                print(f"[DRY-RUN] Would shift all subsequent steps (> {k_step}) by -1.")
+                if "parent_references" in tables:
+                    p_count = cur.execute("SELECT COUNT(*) FROM parent_references WHERE idx = ?", (k_step,)).fetchone()[0]
+                    if p_count:
+                        print(f"[DRY-RUN] Would delete {p_count} entry(ies) from 'parent_references'.")
+                if "battle_mode_infos" in tables:
+                    b_count = cur.execute("SELECT COUNT(*) FROM battle_mode_infos WHERE idx = ?", (k_step,)).fetchone()[0]
+                    if b_count:
+                        print(f"[DRY-RUN] Would delete {b_count} entry(ies) from 'battle_mode_infos'.")
+                tf_lines = remove_step_and_shift_jsonl(transcript_full_path, k_step, dry_run=True)
+                tc_lines = remove_step_and_shift_jsonl(transcript_compact_path, k_step, dry_run=True)
+                print(f"[DRY-RUN] Lines to remove and shift in transcript_full.jsonl: {tf_lines}")
+                print(f"[DRY-RUN] Lines to remove and shift in transcript.jsonl: {tc_lines}")
+            return
 
     # Live execution: operate on target DB
-    if target_conv_db_path != conv_db_path:
-        conn.close()
-        conn = sqlite3.connect(target_conv_db_path)
+    with open_database(target_conv_db_path) as conn:
         cur = conn.cursor()
         tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
 
-    for k_step in removed_steps:
-        # 1. Update SQLite
-        cur.execute("DELETE FROM steps WHERE idx = ?", (k_step,))
-        cur.execute("UPDATE steps SET idx = idx - 1 WHERE idx > ?", (k_step,))
-        shift_stored_step_numbers(cur, conv_id, k_step)
-        if "parent_references" in tables:
-            cur.execute("DELETE FROM parent_references WHERE idx = ?", (k_step,))
-            cur.execute("UPDATE parent_references SET idx = idx - 1 WHERE idx > ?", (k_step,))
-        if "battle_mode_infos" in tables:
-            cur.execute("DELETE FROM battle_mode_infos WHERE idx = ?", (k_step,))
-            cur.execute("UPDATE battle_mode_infos SET idx = idx - 1 WHERE idx > ?", (k_step,))
+        for k_step in removed_steps:
+            # 1. Update SQLite
+            cur.execute("DELETE FROM steps WHERE idx = ?", (k_step,))
+            cur.execute("UPDATE steps SET idx = idx - 1 WHERE idx > ?", (k_step,))
+            shift_stored_step_numbers(cur, conv_id, k_step)
+            if "parent_references" in tables:
+                cur.execute("DELETE FROM parent_references WHERE idx = ?", (k_step,))
+                cur.execute("UPDATE parent_references SET idx = idx - 1 WHERE idx > ?", (k_step,))
+            if "battle_mode_infos" in tables:
+                cur.execute("DELETE FROM battle_mode_infos WHERE idx = ?", (k_step,))
+                cur.execute("UPDATE battle_mode_infos SET idx = idx - 1 WHERE idx > ?", (k_step,))
 
-        # 2. Update transcripts
-        remove_step_and_shift_jsonl(target_tf_path, k_step, dry_run=False, conv_id=conv_id)
-        remove_step_and_shift_jsonl(target_tc_path, k_step, dry_run=False, conv_id=conv_id)
+            # 2. Update transcripts
+            remove_step_and_shift_jsonl(target_tf_path, k_step, dry_run=False, conv_id=conv_id)
+            remove_step_and_shift_jsonl(target_tc_path, k_step, dry_run=False, conv_id=conv_id)
 
-        # 3. Update chunk logs
-        remove_step_and_shift_chunks(target_chunks_full, k_step, dry_run=False, conv_id=conv_id)
-        remove_step_and_shift_chunks(target_chunks_comp, k_step, dry_run=False, conv_id=conv_id)
+            # 3. Update chunk logs
+            remove_step_and_shift_chunks(target_chunks_full, k_step, dry_run=False, conv_id=conv_id)
+            remove_step_and_shift_chunks(target_chunks_comp, k_step, dry_run=False, conv_id=conv_id)
 
-        # 4. Update step folders
-        remove_step_dir_and_shift(os.path.join(base_dir, "brain", conv_id, ".system_generated", "steps"), k_step)
+            # 4. Update step folders
+            remove_step_dir_and_shift(os.path.join(base_dir, "brain", conv_id, ".system_generated", "steps"), k_step)
 
-    conn.commit()
+        conn.commit()
 
-    # Calculate remaining step counts and last user input
-    remaining_steps = cur.execute("SELECT COUNT(*) FROM steps").fetchone()[0]
-    last_user_input = cur.execute("SELECT MAX(idx) FROM steps WHERE step_type = ?", (STEP_TYPE_USER_INPUT,)).fetchone()[0]
-    if last_user_input is None:
-        last_user_input = -1
-    conn.close()
+        # Calculate remaining step counts and last user input
+        remaining_steps = cur.execute("SELECT COUNT(*) FROM steps").fetchone()[0]
+        last_user_input = cur.execute("SELECT MAX(idx) FROM steps WHERE step_type = ?", (STEP_TYPE_USER_INPUT,)).fetchone()[0]
+        if last_user_input is None:
+            last_user_input = -1
 
     # 5. Update conversation_summaries.db
     if os.path.exists(target_summary_db):
@@ -5798,14 +5747,12 @@ def remove_failed_fork(base_dir: str, fork_conv_id: str) -> None:
 
     summary_db_path = os.path.join(base_dir, "conversation_summaries.db")
     if os.path.exists(summary_db_path):
-        conn = sqlite3.connect(summary_db_path)
-        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-        if "conversation_summaries" in tables:
-            conn.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?", (fork_conv_id,))
-        if "conversation_lineage" in tables:
-            conn.execute("DELETE FROM conversation_lineage WHERE fork_id = ?", (fork_conv_id,))
-        conn.commit()
-        conn.close()
+        with open_database(summary_db_path) as conn:
+            tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+            if "conversation_summaries" in tables:
+                conn.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?", (fork_conv_id,))
+            if "conversation_lineage" in tables:
+                conn.execute("DELETE FROM conversation_lineage WHERE fork_id = ?", (fork_conv_id,))
 
 
 def execute_fork(
@@ -6315,13 +6262,17 @@ def main():
                 print(f"[Copy] State copied successfully.")
 
         dest_base_dir = resolve_dest_base_dir(raw_source, raw_dest)
-        execute_kickstart_cleanup(
-            dest_base_dir,
-            conv_id,
-            token=args.kickstart_token,
-            dry_run=args.dry_run,
-            source_base_dir=base_dir
-        )
+        try:
+            execute_kickstart_cleanup(
+                dest_base_dir,
+                conv_id,
+                token=args.kickstart_token,
+                dry_run=args.dry_run,
+                source_base_dir=base_dir
+            )
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print_standout_box([f"Error: {exc}"], border_char="!", file=sys.stderr)
+            sys.exit(1)
         return
 
     # If user provided a numeric step, execute rewind directly

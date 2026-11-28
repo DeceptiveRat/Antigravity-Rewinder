@@ -6,11 +6,10 @@ Either is refused before anything is copied.
 """
 
 import os
-import sqlite3
 
 import pytest
 
-from test_forks import CONV, base_dir, error_box, run_cli, snapshot  # noqa: F401 (base_dir is a fixture)
+from test_forks import base_dir, CONV, error_box, open_db, run_cli, snapshot  # noqa: F401 (base_dir is a fixture)
 
 
 def refusal(source) -> str:
@@ -67,5 +66,5 @@ def test_a_separate_destination_still_gets_the_change_and_the_original_stays(bas
     run_cli(monkeypatch, base_dir, "16", "-o", str(destination))
 
     assert snapshot(base_dir) == before
-    with sqlite3.connect(destination / "conversations" / f"{CONV}.db") as conn:
+    with open_db(destination / "conversations" / f"{CONV}.db") as conn:
         assert [row[0] for row in conn.execute("SELECT idx FROM steps ORDER BY idx")] == list(range(16))
