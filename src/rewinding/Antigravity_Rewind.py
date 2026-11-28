@@ -5999,7 +5999,8 @@ def render_lineage_tree(base_dir: str) -> None:
         else:
             roots.append(cid)
 
-    roots.sort(key=lambda c: summaries[c].get("last_modified_time", ""))
+    # A session can have no recorded time, which sorts first instead of failing to compare with a time
+    roots.sort(key=lambda c: summaries[c].get("last_modified_time") or "")
 
     print("\n================================================================================")
     print("                    CONVERSATION MULTIVERSE TREE (DAG)                         ")
@@ -6008,7 +6009,7 @@ def render_lineage_tree(base_dir: str) -> None:
     def print_node(cid: str, prefix: str = "", is_last: bool = True, is_root: bool = False):
         info = summaries.get(cid, {})
         title = info.get("title") or info.get("preview") or "(untitled)"
-        step_count = info.get("step_count", 0)
+        step_count = info.get("step_count") or 0
         lineage = lineage_map.get(cid)
 
         branch_tag = f" [{lineage['branch_name']}]" if lineage and lineage.get("branch_name") else ""

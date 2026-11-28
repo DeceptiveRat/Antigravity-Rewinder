@@ -23,6 +23,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] `--tree` stopped with a TypeError when two sessions without a parent were listed and one had no recorded
+  modification time, and showed "None steps" for a session without a step count. Such sessions now sort first and
+  show 0 steps.
 - [x] The TUI classified each step by reading the transcript again from the start, so loading a session took time in
   the square of its length (3.3 seconds for 1,000 steps, after every action too). The transcript is now read once
   per load: 0.4 seconds for 1,000 steps, with every step classified exactly as before.
