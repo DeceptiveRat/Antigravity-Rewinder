@@ -107,6 +107,8 @@ python3 Antigravity_Rewind.py -d ~/.gemini/antigravity-cli -c <conversation_id> 
 ```
 A search looks only in the result's text, not in the step's metadata or the tool call's arguments. If the text to find is not there, or the new text is empty, the command stops with an error and changes nothing.
 
+A value that starts with `-` and has no space in it, such as a command flag, would be read as an option, so join it to its option with `=`: `--replace-old=--verbose --replace-new=--quiet`.
+
 A step can make several tool calls at once, with one result step per call. An intervention changes the first call's result and keeps the others.
 
 ### Fork at a Step

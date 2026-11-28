@@ -6082,8 +6082,19 @@ def list_conversation_branches(base_dir: str) -> None:
         print()
 
 
+class ArgumentParser(argparse.ArgumentParser):
+    """argparse takes a value such as "--verbose" for an option. The error then says how to write it as a value."""
+
+    def error(self, message: str):
+        match = re.fullmatch(r"argument (\S+): expected one argument", message)
+        if match:
+            first = match.group(1).split("/")[0]
+            message += f'. If the value starts with "-", write it as {first}=VALUE.'
+        super().error(message)
+
+
 def main():
-    parser = argparse.ArgumentParser(
+    parser = ArgumentParser(
         description="Search conversation steps or rewind Antigravity conversation state."
     )
     parser.add_argument(

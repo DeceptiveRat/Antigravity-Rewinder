@@ -5,9 +5,6 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Open
 
-- [ ] A value that starts with `-` and has no space, such as `--replace-old --verbose`, is taken for an option, and the
-  command stops with "expected one argument". Only `--replace-old=--verbose` works, which nothing tells the user.
-  Fix: explain the `=` form in that error and in the README.
 
 ## Needs your decision
 
@@ -22,6 +19,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] A value that starts with `-` and has no space, such as `--replace-old --verbose`, was taken for an option, and the
+  command stopped with "expected one argument" without saying that `--replace-old=--verbose` works. The error and the
+  README now say so. Two property tests had the same problem with values they generated, and use the `=` form now.
 - [x] Without the optional ACTF parser, a text search labelled every step that was not a prompt `RESPONSE`, so tool
   results, reports and system messages looked like model responses, and a transcript line without a step number
   stopped the search with a traceback. Matches are now labelled from the database, and such lines are shown.
