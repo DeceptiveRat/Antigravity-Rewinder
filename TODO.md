@@ -8,8 +8,6 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 - [ ] A value that starts with `-` and has no space, such as `--replace-old --verbose`, is taken for an option, and the
   command stops with "expected one argument". Only `--replace-old=--verbose` works, which nothing tells the user.
   Fix: explain the `=` form in that error and in the README.
-- [ ] Without the optional ACTF parser, a text search labels every step that is not a prompt as `RESPONSE`, so tool
-  results and system messages are shown as model responses. Fix: label them as `--list` does.
 
 ## Needs your decision
 
@@ -24,6 +22,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] Without the optional ACTF parser, a text search labelled every step that was not a prompt `RESPONSE`, so tool
+  results, reports and system messages looked like model responses, and a transcript line without a step number
+  stopped the search with a traceback. Matches are now labelled from the database, and such lines are shown.
 - [x] `--task-output`, `--error-output` and `--replace-web-content` read a file whenever the text given named an
   existing file, with no sign of it, and with `--simulate-error` so did `--replace-text`, the error text itself and
   even the contents of a `--replace-file` file. Now only those three options read files, the command says which file

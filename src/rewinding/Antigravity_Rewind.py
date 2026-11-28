@@ -608,6 +608,22 @@ def list_events(events: list[dict], conv_id: str, full: bool = False, base_dir: 
     print(f"  {command_prefix(base_dir, conv_id)} {example_step}\n")
 
 
+# How a search names each kind of step, in the words --list uses
+STEP_LABELS = {"prompt": "PROMPT", "model_response": "RESPONSE", "tool_result": "TOOL RESULT", "subagent_report": "SUBAGENT REPORT",
+               "task_notification": "TASK NOTIFICATION", "system_message": "SYSTEM MESSAGE"}
+
+
+def step_label(base_dir: str, conv_id: str, step: int) -> str:
+    """What a step is, read from the database, which knows it better than the transcript's type names."""
+    try:
+        category, detail = detect_step_info(base_dir, conv_id, step)
+    except (ValueError, OSError, sqlite3.Error):
+        return "STEP"
+    if category.startswith("tool_call_"):
+        return f"TOOL CALL: {detail}"
+    return STEP_LABELS.get(category, "STEP")
+
+
 def search_events(events: list[dict], query: str, conv_id: str | None = None, base_dir: str | None = None):
     """Searches across all events (prompts, responses, tool calls, results, thinking)."""
     query_lower = query.lower()
@@ -6720,10 +6736,14 @@ def main():
             if matches:
                 print(f"Found {len(matches)} matching step(s) for query: '{args.query_or_step}':\n")
                 for s_idx, s_type, s_content in matches:
-                    label = "PROMPT  " if "USER" in s_type else "RESPONSE"
-                    print(f"  Step {s_idx:2d} [{label}]: {clean_preview(s_content)}")
-                print("\nTo rewind to before any step, rerun with its step number, for example:")
-                print(f"  {command_prefix(base_dir, conv_id)} {matches[0][0]}\n")
+                    if isinstance(s_idx, int):
+                        print(f"  Step {s_idx:2d} [{step_label(base_dir, conv_id, s_idx)}]: {clean_preview(s_content)}")
+                    else:
+                        print(f"  [Timeline] (non-rewindable): {clean_preview(s_content)}")
+                numbered = [s_idx for s_idx, _, _ in matches if isinstance(s_idx, int)]
+                if numbered:
+                    print("\nTo rewind to before any step, rerun with its step number, for example:")
+                    print(f"  {command_prefix(base_dir, conv_id)} {numbered[0]}\n")
             else:
                 print(f"No steps found matching query: '{args.query_or_step}'")
         else:
