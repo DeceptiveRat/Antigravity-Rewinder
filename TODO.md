@@ -19,6 +19,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] A value of `--task-output`, `--error-output` or `--replace-web-content` naming a file that cannot be read as text,
+  such as a binary log, was used as literal text, so the task logs held the file's path, with no message. Such a file
+  is now refused with an error before anything changes.
 - [x] A transcript whose last line was cut inside a character, as when agy stops part way through a write, stopped 10
   of 11 commands, `--list` and search with a traceback. Transcripts and `history.jsonl` are now read and written
   keeping damaged bytes as they are, as the chunk folders were. A command that rewrites the transcript ends the cut

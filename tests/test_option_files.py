@@ -122,3 +122,30 @@ def test_dry_run_notes_the_file_too_and_changes_nothing(base_dir, monkeypatch, c
 
     assert capsys.readouterr().err == note("--task-output", text_file)
     assert snapshot(base_dir) == before
+
+
+UNREADABLE = [pytest.param(b"\xff\xfe\x00binary", id="not-text"), pytest.param(b"\x80", id="one-bad-byte")]
+
+
+@pytest.mark.parametrize("content", UNREADABLE)
+@pytest.mark.parametrize("option, args", [
+    ("--task-output", lambda path: ["16", "--task-output", str(path)]),
+    ("--task-output task-2", lambda path: ["16", "--task-output", f"task-2={path}", "--task-output", "task-4="]),
+    ("--error-output", lambda path: [str(COMMAND_CALL), "--simulate-error", "1", "--error-output", str(path)]),
+    ("--replace-web-content", lambda path: [str(WEB_CALL), "--replace-web-content", str(path)]),
+])
+def test_a_file_that_is_not_text_is_refused_before_anything_changes(base_dir, tmp_path, monkeypatch, capsys, content, option, args):
+    """It was used as the text itself, so the task logs held the file's path, and nothing said so."""
+    from test_forks import error_box, snapshot
+
+    add_task_logs(base_dir)
+    binary = tmp_path / "build.log"
+    binary.write_bytes(content)
+    before = snapshot(base_dir)
+
+    with pytest.raises(SystemExit) as exit_info:
+        run_cli(monkeypatch, base_dir, *args(binary))
+
+    assert exit_info.value.code == 1
+    assert capsys.readouterr().err == error_box(f"{option}: the file {binary} cannot be read as text. Nothing was changed.")
+    assert snapshot(base_dir) == before

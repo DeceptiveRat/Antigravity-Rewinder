@@ -1944,8 +1944,8 @@ def find_downstream_task_completions(base_dir: str, conv_id: str, cutoff_step: i
 def text_or_file(value: str | None) -> tuple[str | None, str | None]:
     """
     For options that take text or a file: a value naming an existing file stands for the file's contents. Returns
-    the text and the file it was read from, or None if the value is the text itself, as it is when the file cannot
-    be read as text.
+    the text and the file it was read from, or None if the value is the text itself. A file that cannot be read as
+    text raises UnreadableFile: using the value as text instead would put the file's name where its contents belong.
     """
     if not value:
         return value, None
@@ -1955,8 +1955,16 @@ def text_or_file(value: str | None) -> tuple[str | None, str | None]:
     try:
         with open(path, "r", encoding="utf-8") as f:
             return f.read(), path
-    except (OSError, UnicodeDecodeError):
-        return value, None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise UnreadableFile(path) from exc
+
+
+class UnreadableFile(ValueError):
+    """A value names a file that cannot be read as text."""
+
+    def __init__(self, path: str):
+        super().__init__(path)
+        self.path = path
 
 
 def resolve_task_output_text(task_output: str | None) -> str | None:
@@ -1985,11 +1993,19 @@ def task_output_items(task_output: str | list[str] | None) -> list[tuple[str | N
 
 
 def note_files_read(task_output: str | list[str] | None, error_output: str | None, web_content: str | None) -> None:
-    """Says which values stand for a file's contents, so text that happens to name a file is not used unseen."""
+    """
+    Says which values stand for a file's contents, so text that happens to name a file is not used unseen. A file
+    that cannot be read as text stops the command here, before anything changes.
+    """
     named = [(f"--task-output {task}" if task else "--task-output", value) for task, value in task_output_items(task_output)]
     named += [("--error-output", error_output), ("--replace-web-content", web_content)]
     for option, value in named:
-        _, path = text_or_file(value)
+        try:
+            _, path = text_or_file(value)
+        except UnreadableFile as exc:
+            print_standout_box([f"Error: {option}: the file {exc.path} cannot be read as text. Nothing was changed."],
+                               border_char="!", file=sys.stderr)
+            sys.exit(1)
         if path:
             print(f"[Note] {option}: read from the file {path} ({os.path.getsize(path)} bytes).", file=sys.stderr)
 
@@ -6422,6 +6438,7 @@ def main():
             has_task_intervene_opts = bool(args.task_status or args.task_exit_code is not None)
             has_task_log_opts = bool(args.task_output is not None or getattr(args, "keep_task_log", False))
 
+            note_files_read(args.task_output, getattr(args, "error_output", None), args.replace_web_content)
             default_output, _ = parse_task_output_spec(args.task_output)
 
             if default_output is not None and getattr(args, "keep_task_log", False):
@@ -6430,7 +6447,6 @@ def main():
                 ], border_char="!", file=sys.stderr)
                 sys.exit(1)
 
-            note_files_read(args.task_output, getattr(args, "error_output", None), args.replace_web_content)
             downstream_tasks = find_future_task_logs(base_dir, conv_id, target_step, category, args.simulate_error)
 
             if category in ("prompt", "model_response"):
