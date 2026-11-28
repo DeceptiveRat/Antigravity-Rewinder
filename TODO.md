@@ -5,6 +5,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Open
 
+- [ ] Message files of discarded steps are removed by time: anything written up to a second before the first discarded
+  step goes, so a report or notification that stays, written just before the cut, loses its message file. Fix: remove
+  the files of the discarded steps by their message IDs, and by time only what was written after the cut.
 
 ## Needs your decision
 
@@ -19,6 +22,10 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] A rewind removed the `history.jsonl` entries written up to a second before the first discarded step, which is
+  meant for a discarded prompt's entry, so rewinding before a response also removed the entry of the prompt that
+  stays. The second now counts only from the first discarded prompt. The five copies of the code that read where the
+  cut falls in the transcript are one function now.
 - [x] A report was replaced wherever its text appeared, so a short report such as `1` also rewrote the timestamp in
   the message line, the IDs in its JSON copy, and the same text in the transcripts and in the subagent's record. A
   report now changes only where it stands as the report: a field or JSON string whose whole value is the report, or

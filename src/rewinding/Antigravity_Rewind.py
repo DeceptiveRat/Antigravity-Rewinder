@@ -1026,8 +1026,49 @@ def modify_or_truncate_chunks(chunks_dir: str, cutoff_step: int, modify_step: in
     )
 
 
-def count_or_filter_history(history_path: str, conv_id: str, cutoff_ms: int, rewound_prompts: set, dry_run: bool = False) -> int:
-    """Removes history entries for conv_id that occurred at or after target_step."""
+def discarded_timeline(transcript_path: str, first_discarded: int) -> tuple[int | None, int | None, set[str]]:
+    """
+    Reads from the transcript when the discarded steps begin: the time of the first discarded step, the time of the
+    first discarded prompt, and the text of the discarded prompts. Times are in milliseconds, or None if unknown.
+    """
+    cutoff_ms = prompt_cutoff_ms = None
+    rewound_prompts = set()
+    if not transcript_path or not os.path.exists(transcript_path):
+        return cutoff_ms, prompt_cutoff_ms, rewound_prompts
+    with open(transcript_path, "r", encoding="utf-8") as f:
+        for line in f:
+            try:
+                data = json.loads(line)
+            except ValueError:
+                continue
+            idx = data.get("step_index") if isinstance(data, dict) else None
+            if not isinstance(idx, int) or idx < first_discarded:
+                continue
+            created_ms = None
+            created_at = data.get("created_at")
+            if isinstance(created_at, str) and created_at:
+                try:
+                    created_ms = int(datetime.fromisoformat(created_at.replace("Z", "+00:00")).timestamp() * 1000)
+                except ValueError:
+                    pass
+            if cutoff_ms is None:
+                cutoff_ms = created_ms
+            if data.get("source") == "USER_EXPLICIT":
+                if prompt_cutoff_ms is None:
+                    prompt_cutoff_ms = created_ms
+                p_text = clean_preview(data.get("content", ""))
+                if p_text:
+                    rewound_prompts.add(p_text)
+    return cutoff_ms, prompt_cutoff_ms, rewound_prompts
+
+
+def count_or_filter_history(history_path: str, conv_id: str, cutoff_ms: int, rewound_prompts: set, dry_run: bool = False,
+                            prompt_cutoff_ms: int | None = None) -> int:
+    """
+    Removes history entries for conv_id that occurred at or after the cut, or that name a discarded prompt. A
+    prompt's entry is written up to a second before its step, so entries that close before the first discarded
+    prompt go too. Only a prompt's: counted from the cut itself, it removed the entry of a prompt that stays.
+    """
     if not os.path.exists(history_path):
         return 0
     kept = []
@@ -1044,7 +1085,10 @@ def count_or_filter_history(history_path: str, conv_id: str, cutoff_ms: int, rew
 
                 is_rewound_entry = False
                 if cid == conv_id:
-                    if cutoff_ms is not None and ts is not None and ts >= (cutoff_ms - 1000):
+                    placed = isinstance(ts, (int, float)) and not isinstance(ts, bool)
+                    if placed and cutoff_ms is not None and ts >= cutoff_ms:
+                        is_rewound_entry = True
+                    elif placed and prompt_cutoff_ms is not None and ts >= prompt_cutoff_ms - 1000:
                         is_rewound_entry = True
                     elif display and display in rewound_prompts:
                         is_rewound_entry = True
@@ -2620,32 +2664,7 @@ def execute_rewind(base_dir: str, conv_id: str, target_step: int, dry_run: bool 
     if not os.path.exists(src_transcript_full) and source_base_dir:
         src_transcript_full = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
 
-    cutoff_ms = None
-    rewound_prompts = set()
-    if os.path.exists(src_transcript_full):
-        with open(src_transcript_full, "r", encoding="utf-8") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                try:
-                    data = json.loads(line)
-                    idx = data.get("step_index")
-                    if idx is not None and idx >= target_step:
-                        if cutoff_ms is None:
-                            created_at = data.get("created_at")
-                            if created_at:
-                                try:
-                                    dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-                                    cutoff_ms = int(dt.timestamp() * 1000)
-                                except Exception:
-                                    pass
-                        if data.get("source") == "USER_EXPLICIT":
-                            p_text = clean_preview(data.get("content", ""))
-                            if p_text:
-                                rewound_prompts.add(p_text)
-                except Exception:
-                    pass
-
+    cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_transcript_full, target_step)
     # Inspect other DB tables
     tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
     parent_refs_to_delete = 0
@@ -2669,7 +2688,7 @@ def execute_rewind(base_dir: str, conv_id: str, target_step: int, dry_run: bool 
         tc_del = count_or_truncate_jsonl(inspect_tc_path, target_step, dry_run=True)
         cf_del_lines, cf_del_files = count_or_truncate_chunks(inspect_chunks_full, target_step, dry_run=True)
         cc_del_lines, cc_del_files = count_or_truncate_chunks(inspect_chunks_comp, target_step, dry_run=True)
-        hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True)
+        hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True, prompt_cutoff_ms=prompt_cutoff_ms)
         st_del, _, _ = sync_or_prune_step_dirs(inspect_steps_dir, target_step, dry_run=True)
 
         if source_conv_id:
@@ -2756,7 +2775,7 @@ def execute_rewind(base_dir: str, conv_id: str, target_step: int, dry_run: bool 
     cc_rem, cc_del = count_or_truncate_chunks(chunks_compact_dir, target_step, dry_run=False)
 
     # 5. Filter history.jsonl
-    hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False)
+    hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False, prompt_cutoff_ms=prompt_cutoff_ms)
 
     # 6. Remove presence lock and proto cache file
     if os.path.exists(proto_cache_path):
@@ -3152,32 +3171,7 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
     if not os.path.exists(src_transcript_full) and source_base_dir:
         src_transcript_full = os.path.join(source_base_dir, "brain", src_cid, ".system_generated", "logs", "transcript_full.jsonl")
 
-    cutoff_ms = None
-    rewound_prompts = set()
-    if os.path.exists(src_transcript_full):
-        with open(src_transcript_full, "r", encoding="utf-8") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                try:
-                    data = json.loads(line)
-                    idx = data.get("step_index")
-                    if idx is not None and idx > last_result_step:
-                        if cutoff_ms is None:
-                            created_at = data.get("created_at")
-                            if created_at:
-                                try:
-                                    dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-                                    cutoff_ms = int(dt.timestamp() * 1000)
-                                except Exception:
-                                    pass
-                        if data.get("source") == "USER_EXPLICIT":
-                            p_text = clean_preview(data.get("content", ""))
-                            if p_text:
-                                rewound_prompts.add(p_text)
-                except Exception:
-                    pass
-
+    cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_transcript_full, last_result_step + 1)
     tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
     parent_refs_to_delete = 0
     if "parent_references" in tables:
@@ -3200,7 +3194,7 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
         tc_del = modify_or_truncate_jsonl(inspect_tc_path, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
         cf_del_lines, cf_del_files = modify_or_truncate_chunks(inspect_chunks_full, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
         cc_del_lines, cc_del_files = modify_or_truncate_chunks(inspect_chunks_comp, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=True, whole_result=whole_result)
-        hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True)
+        hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True, prompt_cutoff_ms=prompt_cutoff_ms)
         st_del, st_mod, st_rem_files = sync_or_prune_step_dirs(
             inspect_steps_dir,
             last_result_step,
@@ -3299,7 +3293,7 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
     cc_rem, cc_del = modify_or_truncate_chunks(chunks_compact_dir, last_result_step, modify_step=result_step, old_str=old_str, new_str=new_str, dry_run=False, whole_result=whole_result)
 
     # 5. Filter history.jsonl
-    hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False)
+    hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False, prompt_cutoff_ms=prompt_cutoff_ms)
 
     # 6. Remove presence lock and proto cache file
     if os.path.exists(proto_cache_path):
@@ -3971,32 +3965,7 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
         last_user_input = -1
 
     # Cutoff timestamp for history and messages: timestamp after target_step
-    cutoff_ms = None
-    rewound_prompts = set()
-    if os.path.exists(src_tf):
-        with open(src_tf, "r", encoding="utf-8") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                try:
-                    data = json.loads(line)
-                    idx = data.get("step_index")
-                    if idx is not None and idx > target_step:
-                        if cutoff_ms is None:
-                            created_at = data.get("created_at")
-                            if created_at:
-                                try:
-                                    dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-                                    cutoff_ms = int(dt.timestamp() * 1000)
-                                except Exception:
-                                    pass
-                        if data.get("source") == "USER_EXPLICIT":
-                            p_text = clean_preview(data.get("content", ""))
-                            if p_text:
-                                rewound_prompts.add(p_text)
-                except Exception:
-                    pass
-
+    cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_tf, target_step + 1)
     tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
     parent_refs_to_delete = 0
     if "parent_references" in tables:
@@ -4018,7 +3987,7 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
         tc_del = rewrite_jsonl(inspect_tc_path, edit_report_lines, dry_run=True)
         cf_del_lines, cf_del_files = rewrite_chunks(inspect_chunks_full, edit_report_lines, dry_run=True)
         cc_del_lines, cc_del_files = rewrite_chunks(inspect_chunks_comp, edit_report_lines, dry_run=True)
-        hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True)
+        hist_del = count_or_filter_history(inspect_history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=True, prompt_cutoff_ms=prompt_cutoff_ms)
 
         if source_conv_id:
             print(f"[DRY-RUN] Target Conversation ID: {conv_id} (Forked from {source_conv_id})")
@@ -4180,7 +4149,7 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
             rewrite_chunks(cdir, lambda lines: ([*lines, sys_full_line], 0))
 
     # 6. Filter history.jsonl
-    hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False)
+    hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False, prompt_cutoff_ms=prompt_cutoff_ms)
 
     # 7. Update or create message artifacts in messages/
     target_msg_updated = False
@@ -4611,32 +4580,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
         if last_user_input is None:
             last_user_input = -1
 
-        cutoff_ms = None
-        rewound_prompts = set()
-        if os.path.exists(src_tf):
-            with open(src_tf, "r", encoding="utf-8") as f:
-                for line in f:
-                    if not line.strip():
-                        continue
-                    try:
-                        data = json.loads(line)
-                        idx = data.get("step_index")
-                        if idx is not None and idx > cutoff_step:
-                            if cutoff_ms is None:
-                                created_at = data.get("created_at")
-                                if created_at:
-                                    try:
-                                        dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-                                        cutoff_ms = int(dt.timestamp() * 1000)
-                                    except Exception:
-                                        pass
-                            if data.get("source") == "USER_EXPLICIT":
-                                p_text = clean_preview(data.get("content", ""))
-                                if p_text:
-                                    rewound_prompts.add(p_text)
-                    except Exception:
-                        pass
-
+        cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_tf, cutoff_step + 1)
         discrepancy_lines = check_task_log_discrepancy(
             target_step=target_step,
             task_id=task_id,
@@ -4719,7 +4663,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
         cf_rem, cf_del = modify_or_truncate_chunks(chunks_full_dir, cutoff_step, modify_step=(result_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
         cc_rem, cc_del = modify_or_truncate_chunks(chunks_compact_dir, cutoff_step, modify_step=(result_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
 
-        hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False)
+        hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False, prompt_cutoff_ms=prompt_cutoff_ms)
 
         if os.path.exists(proto_cache_path):
             os.remove(proto_cache_path)
@@ -4948,32 +4892,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
         if last_user_input is None:
             last_user_input = -1
 
-        cutoff_ms = None
-        rewound_prompts = set()
-        if os.path.exists(src_tf):
-            with open(src_tf, "r", encoding="utf-8") as f:
-                for line in f:
-                    if not line.strip():
-                        continue
-                    try:
-                        data = json.loads(line)
-                        idx = data.get("step_index")
-                        if idx is not None and idx > cutoff_step:
-                            if cutoff_ms is None:
-                                created_at = data.get("created_at")
-                                if created_at:
-                                    try:
-                                        dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-                                        cutoff_ms = int(dt.timestamp() * 1000)
-                                    except Exception:
-                                        pass
-                            if data.get("source") == "USER_EXPLICIT":
-                                p_text = clean_preview(data.get("content", ""))
-                                if p_text:
-                                    rewound_prompts.add(p_text)
-                    except Exception:
-                        pass
-
+        cutoff_ms, prompt_cutoff_ms, rewound_prompts = discarded_timeline(src_tf, cutoff_step + 1)
         discrepancy_lines = check_task_log_discrepancy(
             target_step=target_step,
             task_id=task_id,
@@ -5084,7 +5003,7 @@ def execute_task_intervene(base_dir: str, conv_id: str, target_step: int,
         cf_rem, cf_del = modify_or_truncate_chunks(chunks_full_dir, cutoff_step, modify_step=(cutoff_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
         cc_rem, cc_del = modify_or_truncate_chunks(chunks_compact_dir, cutoff_step, modify_step=(cutoff_step if changes_text else None), old_str=old_str, new_str=new_str, dry_run=False)
 
-        hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False)
+        hist_removed = count_or_filter_history(history_path, conv_id, cutoff_ms, rewound_prompts, dry_run=False, prompt_cutoff_ms=prompt_cutoff_ms)
 
         if os.path.exists(proto_cache_path):
             os.remove(proto_cache_path)
