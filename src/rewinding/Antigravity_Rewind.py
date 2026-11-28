@@ -1782,18 +1782,57 @@ def find_downstream_task_completions(base_dir: str, conv_id: str, cutoff_step: i
     return completions
 
 
+def text_or_file(value: str | None) -> tuple[str | None, str | None]:
+    """
+    For options that take text or a file: a value naming an existing file stands for the file's contents. Returns
+    the text and the file it was read from, or None if the value is the text itself, as it is when the file cannot
+    be read as text.
+    """
+    if not value:
+        return value, None
+    path = os.path.abspath(os.path.expanduser(value))
+    if not os.path.isfile(path):
+        return value, None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read(), path
+    except (OSError, UnicodeDecodeError):
+        return value, None
+
+
 def resolve_task_output_text(task_output: str | None) -> str | None:
     """Resolves task_output string or file path to text content."""
-    if task_output is None:
-        return None
-    to_path = os.path.abspath(os.path.expanduser(task_output))
-    if os.path.isfile(to_path):
-        try:
-            with open(to_path, "r", encoding="utf-8") as f:
-                return f.read()
-        except Exception:
-            return task_output
-    return task_output
+    return text_or_file(task_output)[0]
+
+
+def task_output_items(task_output: str | list[str] | None) -> list[tuple[str | None, str]]:
+    """
+    Splits --task-output values into (task, value) pairs, where task is None for a value meant for every task.
+    A per-task value can be quoted, and the quotes are not part of it.
+    """
+    items = []
+    for item in (task_output if isinstance(task_output, list) else [task_output]):
+        if item is None:
+            continue
+        m = re.match(r"^(?:task-)?(\d+)=(.*)$", item, re.DOTALL)
+        if m:
+            raw_val = m.group(2)
+            if (raw_val.startswith('"') and raw_val.endswith('"')) or (raw_val.startswith("'") and raw_val.endswith("'")):
+                raw_val = raw_val[1:-1]
+            items.append((f"task-{m.group(1)}", raw_val))
+        else:
+            items.append((None, item))
+    return items
+
+
+def note_files_read(task_output: str | list[str] | None, error_output: str | None, web_content: str | None) -> None:
+    """Says which values stand for a file's contents, so text that happens to name a file is not used unseen."""
+    named = [(f"--task-output {task}" if task else "--task-output", value) for task, value in task_output_items(task_output)]
+    named += [("--error-output", error_output), ("--replace-web-content", web_content)]
+    for option, value in named:
+        _, path = text_or_file(value)
+        if path:
+            print(f"[Note] {option}: read from the file {path} ({os.path.getsize(path)} bytes).", file=sys.stderr)
 
 
 def parse_task_output_spec(task_output: str | list[str] | None) -> tuple[str | None, dict[str, str]]:
@@ -1811,24 +1850,13 @@ def parse_task_output_spec(task_output: str | list[str] | None) -> tuple[str | N
     if task_output is None:
         return None, {}
 
-    items = task_output if isinstance(task_output, list) else [task_output]
     default_output = None
     per_task = {}
-
-    for item in items:
-        if item is None:
-            continue
-        m = re.match(r"^(?:task-)?(\d+)=(.*)$", item, re.DOTALL)
-        if m:
-            t_num = m.group(1)
-            raw_val = m.group(2)
-            if (raw_val.startswith('"') and raw_val.endswith('"')) or (raw_val.startswith("'") and raw_val.endswith("'")):
-                raw_val = raw_val[1:-1]
-            resolved = resolve_task_output_text(raw_val)
-            per_task[f"task-{t_num}"] = resolved
+    for task, value in task_output_items(task_output):
+        if task:
+            per_task[task] = resolve_task_output_text(value)
         else:
-            default_output = resolve_task_output_text(item)
-
+            default_output = resolve_task_output_text(value)
     return default_output, per_task
 
 
@@ -2906,11 +2934,7 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
         inquiry_resolved_selections = resolved_selections
 
     elif replace_web_content:
-        if os.path.isfile(replace_web_content):
-            with open(replace_web_content, "r", encoding="utf-8") as f:
-                web_content_text = f.read()
-        else:
-            web_content_text = replace_web_content
+        web_content_text = text_or_file(replace_web_content)[0]
 
     if simulate_error is not None:
         if tool_name in COMMAND_TOOLS:
@@ -2918,7 +2942,7 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
             err_code = 1
             err_text = None
             if error_output is not None:
-                err_text = error_output
+                err_text = text_or_file(error_output)[0]
                 if raw_err.isdigit():
                     err_code = int(raw_err)
             elif replace_text is not None:
@@ -2949,13 +2973,6 @@ def execute_tool_intervene(base_dir: str, conv_id: str, target_step: int,
             else:
                 err_code = 1
                 err_text = ""
-
-            if err_text and os.path.isfile(os.path.expanduser(err_text)):
-                try:
-                    with open(os.path.expanduser(err_text), "r", encoding="utf-8") as ef:
-                        err_text = ef.read()
-                except Exception:
-                    pass
 
             new_str = command_result_text(read_field(orig_payload, (140, 2, 1)), err_code, err_text).strip()
             err_detail = f"exit code {err_code}" + (f": {err_text.strip()}" if err_text else "")
@@ -6354,6 +6371,7 @@ def main():
                 ], border_char="!", file=sys.stderr)
                 sys.exit(1)
 
+            note_files_read(args.task_output, getattr(args, "error_output", None), args.replace_web_content)
             downstream_tasks = find_future_task_logs(base_dir, conv_id, target_step, category, args.simulate_error)
 
             if category in ("prompt", "model_response"):
