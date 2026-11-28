@@ -469,7 +469,7 @@ def test_show_step_prompt(mock_model_response_session, capsys):
     assert "Source:       USER_EXPLICIT" in out
     assert "Inspect application" in out
     assert "Intervention Hints:" in out
-    assert "python Antigravity_Rewind.py 0" in out
+    assert f"python3 Antigravity_Rewind.py -d {base_dir} -c {conv_id} 0" in out
 
 
 def test_show_step_model_response(mock_model_response_session, capsys):
@@ -486,7 +486,7 @@ def test_show_step_model_response(mock_model_response_session, capsys):
     assert "Verification complete" in out
     assert "I have analyzed app.py and found no issues." in out
     assert "Intervention Hints:" in out
-    assert "python Antigravity_Rewind.py 5" in out
+    assert f"python3 Antigravity_Rewind.py -d {base_dir} -c {conv_id} 5" in out
 
 
 def test_show_step_tool_call_and_paired_result(mock_model_response_session, capsys):

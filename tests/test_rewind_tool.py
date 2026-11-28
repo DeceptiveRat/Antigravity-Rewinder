@@ -412,13 +412,13 @@ def test_search_events(capsys):
     out = capsys.readouterr().out
     assert "Found 1 matching event(s)" in out
     assert "Step  0 [PROMPT]: Calculate 4 + 4" in out
-    assert "python rewind_tool.py 0" in out
+    assert "python3 Antigravity_Rewind.py 0" in out
 
     # Match in command
     search_events(events, "pytest")
     out = capsys.readouterr().out
     assert "Step  2 [TOOL CALL: run_command]" in out
-    assert "python rewind_tool.py 2" in out
+    assert "python3 Antigravity_Rewind.py 2" in out
 
     # Match in non-rewindable event
     search_events(events, "exit")

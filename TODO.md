@@ -18,8 +18,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
   match the database.
 - [ ] `--task-output`, `--error-output` and `--replace-web-content` read a file whenever the text given names an
   existing file, so literal text can be replaced by a file's contents with no sign of it. Fix: say when a file was read.
-- [ ] Stale text: the `--list` and search hints print `python rewind_tool.py <step>`, a script that does not exist,
-  and the `interceptor.py` docstring calls "Stop doing everything and standby" the default token.
+- [ ] The `interceptor.py` docstring calls "Stop doing everything and standby" the default token, which it is not.
+- [ ] Without the optional ACTF parser, a text search labels every step that is not a prompt as `RESPONSE`, so tool
+  results and system messages are shown as model responses. Fix: label them as `--list` does.
 
 ## Needs your decision
 
@@ -30,5 +31,7 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] The `--list`, search and `--show-step` hints printed `python rewind_tool.py <step>`, a script that does not exist,
+  and never said which session to act on. They now print a command that runs as printed, from any folder.
 - [x] Only two test files blocked network connections. `tests/conftest.py` now refuses connections, datagrams and name
   lookups in every test, with an error that a broad `except Exception` cannot hide.

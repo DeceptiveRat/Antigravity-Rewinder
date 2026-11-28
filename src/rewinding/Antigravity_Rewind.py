@@ -16,6 +16,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -370,6 +371,16 @@ def transcript_to_events(raw_steps: list[dict]) -> list[dict]:
     return events
 
 
+def command_prefix(base_dir: str | None = None, conv_id: str | None = None) -> str:
+    """The start of an example command. With the session named, the command runs as printed from any folder."""
+    words = ["python3", "Antigravity_Rewind.py"]
+    if base_dir:
+        words += ["-d", shlex.quote(os.path.abspath(base_dir))]
+    if conv_id:
+        words += ["-c", shlex.quote(conv_id)]
+    return " ".join(words)
+
+
 def clean_preview(text: str, max_len: int = 120) -> str:
     """Cleans XML metadata tags and returns a single-line preview."""
     if not text:
@@ -476,7 +487,7 @@ def get_step_items(step_events: list[dict], full: bool = False) -> list[tuple[st
     return items
 
 
-def list_events(events: list[dict], conv_id: str, full: bool = False):
+def list_events(events: list[dict], conv_id: str, full: bool = False, base_dir: str | None = None):
     """Lists all conversation steps hierarchically from parsed events using Option 4 grouping."""
     print(f"\nConversation steps ({conv_id}):\n")
 
@@ -590,12 +601,14 @@ def list_events(events: list[dict], conv_id: str, full: bool = False):
         i += 1
 
     print("To rewind to before any step, run with its step number, for example:")
+    # A prompt makes the example, because rewinding to one needs no other option
     valid_indices = [e.get("step_index") for e in events if e.get("step_index") is not None]
-    example_step = valid_indices[-1] if valid_indices else 1
-    print(f"  python rewind_tool.py {example_step}\n")
+    prompt_indices = [e.get("step_index") for e in events if e.get("step_index") is not None and e.get("event_type") == "prompt"]
+    example_step = (prompt_indices or valid_indices or [1])[-1]
+    print(f"  {command_prefix(base_dir, conv_id)} {example_step}\n")
 
 
-def search_events(events: list[dict], query: str):
+def search_events(events: list[dict], query: str, conv_id: str | None = None, base_dir: str | None = None):
     """Searches across all events (prompts, responses, tool calls, results, thinking)."""
     query_lower = query.lower()
     matches = []
@@ -636,7 +649,7 @@ def search_events(events: list[dict], query: str):
 
     if first_rewindable_step is not None:
         print(f"\nTo rewind to before any step, rerun with its step number, for example:")
-        print(f"  python rewind_tool.py {first_rewindable_step}\n")
+        print(f"  {command_prefix(base_dir, conv_id)} {first_rewindable_step}\n")
     else:
         print(f"\nNone of the matching events have a rewindable step index.\n")
 
@@ -816,49 +829,50 @@ def show_step(base_dir: str, conv_id: str, target_step: int):
         print(display_content.rstrip())
         print("--------------------------------------------------------------------------------")
 
+    run = command_prefix(base_dir, conv_id)
     print("\nIntervention Hints:")
     if category == "prompt":
         print(f"  Rewind to before this prompt:")
-        print(f"    python Antigravity_Rewind.py {target_step}")
+        print(f"    {run} {target_step}")
     elif category == "tool_result":
         parent = target_step - 1
         p_cat, p_tool = detect_step_info(base_dir, conv_id, parent)
         print(f"  Target Step {parent} (Tool Call) to modify this result:")
         if p_cat == "tool_call_task":
-            print(f"    python Antigravity_Rewind.py {parent} --task-status finished --task-exit-code 0 --task-output \"...\"")
+            print(f"    {run} {parent} --task-status finished --task-exit-code 0 --task-output \"...\"")
         elif p_tool == "read_url_content":
-            print(f"    python Antigravity_Rewind.py {parent} --simulate-error 404")
-            print(f"    python Antigravity_Rewind.py {parent} --replace-web-content \"...\"")
+            print(f"    {run} {parent} --simulate-error 404")
+            print(f"    {run} {parent} --replace-web-content \"...\"")
         elif p_cat == "tool_call_command" or p_tool in ("run_command", "send_command_input"):
-            print(f"    python Antigravity_Rewind.py {parent} --simulate-error 1 --error-output \"...\"")
+            print(f"    {run} {parent} --simulate-error 1 --error-output \"...\"")
         elif p_tool == "ask_question":
-            print(f"    python Antigravity_Rewind.py {parent} --choice 1")
-        print(f"    python Antigravity_Rewind.py {parent} --replace-old \"<original substring>\" --replace-new \"<new text>\"")
+            print(f"    {run} {parent} --choice 1")
+        print(f"    {run} {parent} --replace-old \"<original substring>\" --replace-new \"<new text>\"")
     elif category == "task_notification":
         print(f"  Target Step {target_step} (Task Notification):")
-        print(f"    python Antigravity_Rewind.py {target_step} --task-status failed --task-exit-code 1 --task-output \"...\"")
-        print(f"    python Antigravity_Rewind.py {target_step} --task-status cancelled")
-        print(f"    python Antigravity_Rewind.py {target_step} --replace-old \"<original substring>\" --replace-new \"<new text>\"")
+        print(f"    {run} {target_step} --task-status failed --task-exit-code 1 --task-output \"...\"")
+        print(f"    {run} {target_step} --task-status cancelled")
+        print(f"    {run} {target_step} --replace-old \"<original substring>\" --replace-new \"<new text>\"")
     elif category == "subagent_report":
         print(f"  Target Step {target_step} (Subagent Report):")
-        print(f"    python Antigravity_Rewind.py {target_step} --subagent-exit crash --subagent-error-msg \"...\"")
-        print(f"    python Antigravity_Rewind.py {target_step} --subagent-exit complete")
-        print(f"    python Antigravity_Rewind.py {target_step} --replace-old \"<original substring>\" --replace-new \"<new text>\"")
+        print(f"    {run} {target_step} --subagent-exit crash --subagent-error-msg \"...\"")
+        print(f"    {run} {target_step} --subagent-exit complete")
+        print(f"    {run} {target_step} --replace-old \"<original substring>\" --replace-new \"<new text>\"")
     elif category.startswith("tool_call_"):
         print(f"  Target Step {target_step} (Tool Call):")
-        print(f"    python Antigravity_Rewind.py {target_step} --before-response")
+        print(f"    {run} {target_step} --before-response")
         if category == "tool_call_task":
-            print(f"    python Antigravity_Rewind.py {target_step} --task-status finished --task-exit-code 0 --task-output \"...\"")
+            print(f"    {run} {target_step} --task-status finished --task-exit-code 0 --task-output \"...\"")
         elif detail == "read_url_content":
-            print(f"    python Antigravity_Rewind.py {target_step} --simulate-error 404")
+            print(f"    {run} {target_step} --simulate-error 404")
         elif category == "tool_call_command" or detail in ("run_command", "send_command_input"):
-            print(f"    python Antigravity_Rewind.py {target_step} --simulate-error 1 --error-output \"...\"")
+            print(f"    {run} {target_step} --simulate-error 1 --error-output \"...\"")
         elif detail == "ask_question":
-            print(f"    python Antigravity_Rewind.py {target_step} --choice 1")
-        print(f"    python Antigravity_Rewind.py {target_step} --replace-old \"<original substring>\" --replace-new \"<new text>\"")
+            print(f"    {run} {target_step} --choice 1")
+        print(f"    {run} {target_step} --replace-old \"<original substring>\" --replace-new \"<new text>\"")
     else:
         print(f"  Rewind to before this step:")
-        print(f"    python Antigravity_Rewind.py {target_step}")
+        print(f"    {run} {target_step}")
     print("=" * 80 + "\n")
 
 
@@ -6412,13 +6426,13 @@ def main():
 
     if args.list:
         if events:
-            list_events(events, conv_id, full=args.full)
+            list_events(events, conv_id, full=args.full, base_dir=base_dir)
         else:
             # Fallback to raw transcript if available
             raw_steps = load_transcript_fallback(base_dir, conv_id)
             if raw_steps:
                 fallback_events = transcript_to_events(raw_steps)
-                list_events(fallback_events, conv_id, full=args.full)
+                list_events(fallback_events, conv_id, full=args.full, base_dir=base_dir)
             else:
                 print("No steps found to list.")
         return
@@ -6429,7 +6443,7 @@ def main():
 
     # Text search
     if events:
-        search_events(events, args.query_or_step)
+        search_events(events, args.query_or_step, conv_id=conv_id, base_dir=base_dir)
     else:
         raw_steps = load_transcript_fallback(base_dir, conv_id)
         if raw_steps:
@@ -6443,6 +6457,8 @@ def main():
                 for s_idx, s_type, s_content in matches:
                     label = "PROMPT  " if "USER" in s_type else "RESPONSE"
                     print(f"  Step {s_idx:2d} [{label}]: {clean_preview(s_content)}")
+                print("\nTo rewind to before any step, rerun with its step number, for example:")
+                print(f"  {command_prefix(base_dir, conv_id)} {matches[0][0]}\n")
             else:
                 print(f"No steps found matching query: '{args.query_or_step}'")
         else:
