@@ -2472,11 +2472,37 @@ def sync_or_prune_step_dirs(steps_dir: str, cutoff_step: int, modify_step: int =
     return purged_dirs, modified_files, deleted_files
 
 
-def detect_step_info(base_dir: str, conv_id: str, step_idx: int) -> tuple[str, str | None]:
+def step_records(base_dir: str, conv_id: str, step_idx: int | None = None) -> dict[int, list[dict]]:
+    """
+    The transcript records of each step, from transcript_full.jsonl and then transcript.jsonl, in file order, which
+    is the order detect_step_info consults them in. With step_idx, only that step's records are kept.
+    """
+    records = {}
+    for name in ("transcript_full.jsonl", "transcript.jsonl"):
+        path = os.path.join(base_dir, "brain", conv_id, ".system_generated", "logs", name)
+        if not os.path.exists(path):
+            continue
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                idx = data.get("step_index")
+                if step_idx is None or idx == step_idx:
+                    records.setdefault(idx, []).append(data)
+    return records
+
+
+def detect_step_info(base_dir: str, conv_id: str, step_idx: int,
+                     records: dict[int, list[dict]] | None = None) -> tuple[str, str | None]:
     """
     Detects whether a step is a prompt (USER_INPUT), a read tool call (view_file, etc.),
     a command tool call (run_command, etc.), another tool call, a model response,
-    or a tool result.
+    or a tool result. records, from step_records, saves reading the transcripts again
+    when many steps are classified.
     Returns:
         (category, detail)
         - ("prompt", None)
@@ -2505,6 +2531,10 @@ def detect_step_info(base_dir: str, conv_id: str, step_idx: int) -> tuple[str, s
     if step_type in (132, 5):
         return ("tool_result", None)
 
+    def lines_of_step() -> list[dict]:
+        found = records if records is not None else step_records(base_dir, conv_id, step_idx)
+        return found.get(step_idx, [])
+
     if step_type == 101:
         # Step type 101 represents SYSTEM_MESSAGE / subagent report / background task notification
         sender = None
@@ -2525,31 +2555,17 @@ def detect_step_info(base_dir: str, conv_id: str, step_idx: int) -> tuple[str, s
                         sender = cand
 
         if not sender:
-            transcript_paths = [
-                os.path.join(base_dir, "brain", conv_id, ".system_generated", "logs", "transcript_full.jsonl"),
-                os.path.join(base_dir, "brain", conv_id, ".system_generated", "logs", "transcript.jsonl"),
-            ]
-            for tp in transcript_paths:
-                if os.path.exists(tp):
-                    with open(tp, "r", encoding="utf-8") as f:
-                        for line in f:
-                            if not line.strip():
-                                continue
-                            try:
-                                data = json.loads(line)
-                                if data.get("step_index") == step_idx:
-                                    c = data.get("content", "")
-                                    m = re.search(r"sender=([^\s\"\'<>]+?task-\d+)", c)
-                                    if m:
-                                        sender = m.group(1)
-                                        break
-                                    m = re.search(r"sender=([0-9a-fA-F-]{36})", c)
-                                    if m and m.group(1) != conv_id:
-                                        sender = m.group(1)
-                                        break
-                            except Exception:
-                                pass
-                if sender:
+            for data in lines_of_step():
+                c = data.get("content", "")
+                if not isinstance(c, str):
+                    continue
+                m = re.search(r"sender=([^\s\"\'<>]+?task-\d+)", c)
+                if m:
+                    sender = m.group(1)
+                    break
+                m = re.search(r"sender=([0-9a-fA-F-]{36})", c)
+                if m and m.group(1) != conv_id:
+                    sender = m.group(1)
                     break
 
         # Only this step's own message file can identify it. Any other file belongs to a different message.
@@ -2570,38 +2586,28 @@ def detect_step_info(base_dir: str, conv_id: str, step_idx: int) -> tuple[str, s
         return ("system_message", "system")
 
     if step_type == STEP_TYPE_MODEL_RESPONSE:
-        transcript_paths = [
-            os.path.join(base_dir, "brain", conv_id, ".system_generated", "logs", "transcript_full.jsonl"),
-            os.path.join(base_dir, "brain", conv_id, ".system_generated", "logs", "transcript.jsonl"),
-        ]
-        for tp in transcript_paths:
-            if os.path.exists(tp):
-                with open(tp, "r", encoding="utf-8") as f:
-                    for line in f:
-                        if not line.strip():
-                            continue
-                        try:
-                            data = json.loads(line)
-                            if data.get("step_index") == step_idx:
-                                tool_calls = data.get("tool_calls") or []
-                                if tool_calls:
-                                    tname = tool_calls[0].get("name", "")
-                                    if tname in READ_TOOLS:
-                                        return ("tool_call_read", tname)
-                                    if tname in COMMAND_TOOLS:
-                                        return ("tool_call_command", tname)
-                                    if tname in WRITE_TOOLS:
-                                        return ("tool_call_write", tname)
-                                    if tname in WEB_TOOLS:
-                                        return ("tool_call_web", tname)
-                                    if tname in INQUIRY_TOOLS:
-                                        return ("tool_call_inquiry", tname)
-                                    if tname in TASK_TOOLS:
-                                        return ("tool_call_task", tname)
-                                    return ("tool_call_other", tname or "unknown_tool")
-                                return ("model_response", None)
-                        except Exception:
-                            pass
+        # The first record of the step that can be read decides
+        for data in lines_of_step():
+            try:
+                tool_calls = data.get("tool_calls") or []
+                if tool_calls:
+                    tname = tool_calls[0].get("name", "")
+                    if tname in READ_TOOLS:
+                        return ("tool_call_read", tname)
+                    if tname in COMMAND_TOOLS:
+                        return ("tool_call_command", tname)
+                    if tname in WRITE_TOOLS:
+                        return ("tool_call_write", tname)
+                    if tname in WEB_TOOLS:
+                        return ("tool_call_web", tname)
+                    if tname in INQUIRY_TOOLS:
+                        return ("tool_call_inquiry", tname)
+                    if tname in TASK_TOOLS:
+                        return ("tool_call_task", tname)
+                    return ("tool_call_other", tname or "unknown_tool")
+                return ("model_response", None)
+            except (AttributeError, TypeError, KeyError, IndexError):
+                continue
 
         # Fallback to inspecting payload
         if payload:

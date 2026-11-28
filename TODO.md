@@ -23,6 +23,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] The TUI classified each step by reading the transcript again from the start, so loading a session took time in
+  the square of its length (3.3 seconds for 1,000 steps, after every action too). The transcript is now read once
+  per load: 0.4 seconds for 1,000 steps, with every step classified exactly as before.
 - [x] Message files were removed by time with a second of slack before the cut, so a report or notification that stays
   lost its file when it was written just before the cut, as happens when a reply follows it at once. A file that a
   kept step names by its message ID now always stays, in the session and in a subagent's own folder.

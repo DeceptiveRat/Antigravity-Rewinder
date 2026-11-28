@@ -189,11 +189,13 @@ class SessionDataLoader:
             for s_idx in sorted(raw_map.keys()):
                 db_steps.append((s_idx, 15 if raw_map[s_idx].get("source") == "MODEL" else 14))
 
+        # Read once for every step: reading it again for each one made a load take time in the square of its length
+        records = rewind_mod.step_records(self.base_dir, self.conv_id)
         for idx, stype in db_steps:
             category = "unknown"
             detail = None
             try:
-                category, detail = detect_step_info(self.base_dir, self.conv_id, idx)
+                category, detail = detect_step_info(self.base_dir, self.conv_id, idx, records=records)
             except Exception:
                 pass
 
