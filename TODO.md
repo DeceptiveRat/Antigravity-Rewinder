@@ -12,9 +12,6 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Needs your decision
 
-- [ ] `--replace-text` and `--replace-file` on a subagent report change what the parent received, but not the
-  subagent's own record of sending it, which `--replace-old/--replace-new` now changes. Should they change it too?
-  It changes what a resumed subagent remembers saying, so I left it as it was.
 - [ ] A message sent before the cut but delivered as a step after it has its file removed only if it was written within
   a second of the cut; an older one keeps its file, still marked as read in `read.json`. Either way the rewound agent
   never receives it, although at the cut it was waiting to be delivered. Should such a message be kept and marked
@@ -27,6 +24,9 @@ Done items stay on the list, ticked, with the commit that fixed them described i
 
 ## Done
 
+- [x] `--replace-text` and `--replace-file` on a subagent report changed what the parent received, but not the
+  subagent's own record of sending it. Decided: they change it too, like `--replace-old/--replace-new`, without the
+  parent's exit notice. An edit that leaves the report's text as it was leaves the record alone.
 - [x] When a report's or task notification's own message file was missing, the change took the first message file from
   the same sender instead, or for a notification with no known sender any task's file, and wrote the new text into it,
   rewriting a different report or notification. Only the step's own file changes now.

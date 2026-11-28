@@ -3947,7 +3947,8 @@ def execute_subagent_intervene(base_dir: str, conv_id: str, target_step: int,
 
     final_report = base_report + trailer
     # The subagent sent the report, so its own record of sending it changes too, without the parent's exit notice
-    report_change = (original_report, base_report) if (replace_old and replace_new) else None
+    # Whichever option gave the new text (--replace-old/--replace-new, --replace-text or --replace-file)
+    report_change = (original_report, base_report) if base_report != original_report else None
 
     # Calculate modified protobuf payload for Step target_step
     # The step keeps the report in several copies, one of which can be JSON. Each changes only where it is the report.

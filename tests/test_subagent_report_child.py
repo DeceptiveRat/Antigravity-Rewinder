@@ -178,3 +178,48 @@ def test_a_short_report_changes_only_the_message_in_the_sending_step(base_dir, m
     edit_report(monkeypatch, base_dir, report, "NEW")
 
     assert child_steps(base_dir)[SENDING_STEP] == sending_payload("NEW")
+
+
+WHOLE_NEW_REPORT = 'He said "done"\nand left'
+
+
+@pytest.mark.parametrize("exit_mode", ["keep-alive", "crash", "complete"])
+def test_a_whole_new_report_also_becomes_what_the_subagent_sent(base_dir, monkeypatch, exit_mode):
+    """Only --replace-old/--replace-new reached the subagent's record, so with --replace-text it still held the old report."""
+    report = "Worker finished the analysis"
+    set_report(base_dir, report)
+    set_step_payload(base_dir, CHILD, 1, shape_plain(report))
+    set_step_payload(base_dir, CHILD, SENDING_STEP, sending_payload(report))
+    set_child_records(base_dir, {SENDING_STEP: sending_record(report)})
+    sending_before = child_records(base_dir)[SENDING_STEP]
+
+    run_cli(monkeypatch, base_dir, str(REPORT_STEP), "--subagent-exit", exit_mode, f"--replace-text={WHOLE_NEW_REPORT}")
+
+    # The exit notice is the parent's, not something the subagent sent, so it stays out of the subagent's record
+    assert child_steps(base_dir) == {0: b"child step", 1: shape_plain(report), SENDING_STEP: sending_payload(WHOLE_NEW_REPORT)}
+    assert child_records(base_dir)[SENDING_STEP] == {**sending_before, **sending_record(WHOLE_NEW_REPORT)}
+
+
+def test_a_new_report_from_a_file_also_becomes_what_the_subagent_sent(base_dir, tmp_path, monkeypatch):
+    report = "Worker finished the analysis"
+    new_report = tmp_path / "report.txt"
+    new_report.write_text("Report from a file\n", encoding="utf-8")
+    set_report(base_dir, report)
+    set_step_payload(base_dir, CHILD, SENDING_STEP, sending_payload(report))
+
+    run_cli(monkeypatch, base_dir, str(REPORT_STEP), "--subagent-exit", "keep-alive", "--replace-file", str(new_report))
+
+    assert child_steps(base_dir)[SENDING_STEP] == sending_payload("Report from a file\n")
+
+
+@pytest.mark.parametrize("args", [["--subagent-exit", "crash"], ["--subagent-exit", "complete"],
+                                  ["--subagent-exit", "keep-alive", "--replace-text=Worker finished the analysis"]])
+def test_an_edit_that_leaves_the_report_as_it_was_leaves_what_the_subagent_sent(base_dir, monkeypatch, capsys, args):
+    report = "Worker finished the analysis"
+    set_report(base_dir, report)
+    set_step_payload(base_dir, CHILD, SENDING_STEP, sending_payload(report))
+
+    run_cli(monkeypatch, base_dir, str(REPORT_STEP), *args)
+
+    assert child_steps(base_dir)[SENDING_STEP] == sending_payload(report)
+    assert [line for line in capsys.readouterr().out.splitlines() if "Note:" in line] == []
